@@ -2641,9 +2641,22 @@ export function createToolGatewayService(
     parameters: unknown;
     argumentsSummary: ReturnType<typeof summarizeToolValue>;
     policyDecision: ToolAccessDecision;
+    deduped: boolean;
   }): Promise<never> {
     const canonicalArguments = canonicalToolArguments(input.parameters);
     const canonicalArgumentsHash = input.argumentsSummary.sha256 ?? "";
+    if (input.deduped) {
+      const existingRequest = input.actionRequest!;
+      logger.info({ event: "approval_request_deduplicated", deduped: input.deduped }, "gateway");
+      await throwApprovalRequired({
+        invocationId: input.invocation.id,
+        actionRequestId: existingRequest.id,
+        interactionId: existingRequest.interactionId,
+        issueId: input.session.issueId!,
+        toolName: input.tool.name,
+        argumentsHash: canonicalArgumentsHash,
+      });
+    }
     const approvalSnapshot = await connectedRemoteApprovalSnapshot(
       input.session,
       input.tool,
@@ -9814,6 +9827,9 @@ export function createToolGatewayService(
         }
         const canonicalArguments = canonicalToolArguments(requestedParameters);
         const canonicalArgumentsHash = argumentValidation.summary.sha256 ?? "";
+        if (recorded.deduped && recorded.actionRequest) {
+          return { decision: "ask_first" as const, invocationId, actionRequestId: recorded.actionRequest.id };
+        }
         const approvalSnapshot = await connectedRemoteApprovalSnapshot(
           session,
           tool,
@@ -11282,6 +11298,7 @@ export function createToolGatewayService(
             parameters: effectiveParameters,
             argumentsSummary: argumentValidation.summary,
             policyDecision: accessDecision,
+            deduped: recorded.deduped,
           });
         }
         if (!accessDecision.allowed) {
@@ -11746,6 +11763,7 @@ export function createToolGatewayService(
           parameters: requestedParameters,
           argumentsSummary: argumentValidation.summary,
           policyDecision: accessDecision,
+          deduped: recorded.deduped,
         });
       }
 

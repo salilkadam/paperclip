@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { composioGuardRefusal, isComposioConnection, type ComposioGuardRefusal } from "./connectors/composio-guard.js";
 import { boundRunIssueIdSql } from "./run-task-binding.js";
-import { and, asc, desc, eq, gt, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   agents,
@@ -1658,7 +1658,89 @@ export function toolAccessPolicyService(db: Db) {
         eq(toolInvocations.companyId, input.companyId),
         eq(toolInvocations.idempotencyKey, idempotencyKey),
       ));
-      if (existing) return { invocation: existing, replayed: true, actionRequest: null };
+      if (existing) return { invocation: existing, replayed: true, actionRequest: null, deduped: false };
+    }
+    if (accessDecision.decision === "require_approval") {
+      // Deduplicate approval cards: if an exact-action pending approval card already
+      // exists (and is still alive/interactive), do not mint a second card. Bump the
+      // keeper card's timestamps to the latest duplicate attempt so it sorts to the top
+      // of the review queue, and record this duplicate invocation as terminal.
+      const now = new Date();
+      const ttlMinutes = Number.parseInt(process.env.PAPERCLIP_TOOL_ACTION_APPROVAL_TTL_MINUTES ?? "", 10);
+      const ttlMs = Number.isInteger(ttlMinutes) && ttlMinutes >= 5 && ttlMinutes <= 10080 ? ttlMinutes * 60_000 : 60 * 60_000;
+      const [existingRequest] = await db
+        .select()
+        .from(toolActionRequests)
+        .where(and(
+          eq(toolActionRequests.companyId, input.companyId),
+          eq(toolActionRequests.status, "pending"),
+          eq(toolActionRequests.canonicalArgumentsHash, argumentsHash),
+          or(isNull(toolActionRequests.expiresAt), gt(toolActionRequests.expiresAt, now)),
+          isNotNull(toolActionRequests.interactionId),
+          isNotNull(toolActionRequests.signedArguments),
+        ))
+        .orderBy(desc(toolActionRequests.createdAt))
+        .limit(1);
+      if (existingRequest) {
+        const [existingInvocation] = await db
+          .select()
+          .from(toolInvocations)
+          .where(and(
+            eq(toolInvocations.companyId, input.companyId),
+            eq(toolInvocations.id, existingRequest.invocationId),
+          ));
+        const sameScope = existingInvocation
+          && existingInvocation.toolName === ctx.toolName
+          && existingInvocation.applicationId === ctx.applicationId
+          && existingInvocation.connectionId === ctx.connectionId
+          && existingInvocation.catalogEntryId === ctx.catalogEntryId
+          && existingInvocation.catalogVersionHash === ctx.catalogVersionHash
+          && existingInvocation.catalogSchemaHash === ctx.catalogSchemaHash;
+        if (sameScope) {
+          await db
+            .update(toolActionRequests)
+            .set({
+              createdAt: now,
+              updatedAt: now,
+              expiresAt: new Date(Math.max(now.getTime(), (existingRequest.expiresAt ?? now).getTime()) + ttlMs),
+            })
+            .where(and(
+              eq(toolActionRequests.id, existingRequest.id),
+              eq(toolActionRequests.companyId, input.companyId),
+            ));
+          const [invocation] = await db.insert(toolInvocations).values({
+            companyId: ctx.companyId,
+            idempotencyKey,
+            actorType: ctx.actorType,
+            actorId: ctx.actorId,
+            agentId: ctx.agentId,
+            issueId: ctx.issueId,
+            runId: ctx.heartbeatRunId,
+            gatewayId: ctx.gatewayId,
+            applicationId: ctx.applicationId,
+            connectionId: ctx.connectionId,
+            catalogEntryId: ctx.catalogEntryId,
+            catalogVersionHash: ctx.catalogVersionHash,
+            catalogSchemaHash: ctx.catalogSchemaHash,
+            providerType: ctx.providerType,
+            applicationKey: ctx.applicationKey,
+            upstreamToolName: ctx.upstreamToolName,
+            riskLevel: ctx.riskLevel,
+            toolName: ctx.toolName,
+            argumentsHash,
+            argumentsSummary: redaction.summary,
+            policyDecision: "require_approval",
+            policyExplanation: accessDecision.policyExplanation ?? null,
+            matchedPolicyIds: accessDecision.matchedPolicyIds,
+            approvalState: "not_required",
+            status: "failed",
+            errorCode: "approval_request_deduplicated",
+            errorMessage: "A pending approval card for this exact action already exists; use the existing pending approval.",
+            completedAt: now,
+          }).returning();
+          return { invocation, replayed: false, actionRequest: existingRequest, deduped: true, };
+        }
+      }
     }
     const status = accessDecision.decision === "allow"
       ? "authorized"
@@ -1710,7 +1792,7 @@ export function toolAccessPolicyService(db: Db) {
         requestedByUserId: ctx.actorType === "user" ? ctx.actorId : null,
       }).returning();
     }
-    return { invocation, replayed: false, actionRequest };
+    return { invocation, replayed: false, actionRequest, deduped: false };
   }
 
   async function matchingApprovedActionRequestCount(input: {
