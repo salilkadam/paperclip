@@ -3525,6 +3525,24 @@ export function refreshPaperclipWorkspaceEnvForExecution(input: {
   return shapedWorkspaceEnv;
 }
 
+// Server credentials an agent process must not inherit from the Paperclip server's own environment
+// (database URL, auth secrets, provider keys, cloud tokens). An agent can read its environment, so an
+// inherited credential bypasses every connection grant and tool policy. Values the run sets explicitly
+// (adapter config env, grants, PAPERCLIP_* runtime vars) are merged on top and are not affected.
+const INHERITED_SECRET_KEY = /(key|token|secret|password|passwd|authorization|cookie|credential|private)/i;
+const INHERITED_SECRET_NAMES = new Set(["DATABASE_URL", "DATABASE_URI", "POSTGRES_URL", "REDIS_URL", "MONGODB_URI"]);
+const CREDENTIALED_URL = /^[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:[^\s/@]+@/i;
+
+export function scrubInheritedServerSecrets(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (INHERITED_SECRET_KEY.test(key) || INHERITED_SECRET_NAMES.has(key.toUpperCase())) continue;
+    if (typeof value === "string" && CREDENTIALED_URL.test(value.trim())) continue;
+    env[key] = value;
+  }
+  return env;
+}
+
 export function sanitizeInheritedPaperclipEnv(
   baseEnv: NodeJS.ProcessEnv,
 ): NodeJS.ProcessEnv {
@@ -4892,14 +4910,17 @@ export async function runChildProcess(
     stdin?: string;
     remoteExecution?: RemoteExecutionSpec | null;
     localProcessSandbox?: LocalProcessSandboxOptions | null;
+    /** Do not inherit server credentials (scrubInheritedServerSecrets); opts.env is still applied in full. */
+    scrubInheritedSecrets?: boolean;
   },
 ): Promise<RunProcessResult> {
   const onLogError =
     opts.onLogError ??
     ((err, id, msg) => console.warn({ err, runId: id }, msg));
   return new Promise<RunProcessResult>((resolve, reject) => {
+    const inherited = sanitizeInheritedPaperclipEnv(process.env);
     const rawMerged: NodeJS.ProcessEnv = {
-      ...sanitizeInheritedPaperclipEnv(process.env),
+      ...(opts.scrubInheritedSecrets ? scrubInheritedServerSecrets(inherited) : inherited),
       ...opts.env,
     };
 

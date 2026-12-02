@@ -289,6 +289,8 @@ export interface AdapterExecutionTargetProcessOptions {
   /** Sandbox-only: request the provider's persistent process session for a
    * long-lived command. The host still gates this on provider capabilities. */
   useSession?: boolean;
+  /** Local only: do not inherit the server's credentials (see scrubInheritedServerSecrets). */
+  scrubInheritedSecrets?: boolean;
   onLog: (stream: "stdout" | "stderr", chunk: string) => Promise<void>;
   onRuntimeProgress?: RuntimeStatusSink;
   onSpawn?: (meta: { pid: number; processGroupId: number | null; startedAt: string }) => Promise<void>;
@@ -937,6 +939,7 @@ export async function runAdapterExecutionTargetProcess(
     terminalResultCleanup: options.terminalResultCleanup,
     localProcessSandbox: target?.kind === "local" || !target ? options.localProcessSandbox : null,
     remoteExecution: adapterExecutionTargetToRemoteSpec(target),
+    scrubInheritedSecrets: options.scrubInheritedSecrets,
   });
   // Closing an SSH client on timeout/disconnect does not prove the remote
   // provider exited. SSH status 255 is transport failure, never a stop receipt.
