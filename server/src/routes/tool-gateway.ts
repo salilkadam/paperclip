@@ -17,6 +17,7 @@ import { ToolGatewayHttpError, type ToolGatewayService } from "../services/tool-
 import { forbidden, HttpError } from "../errors.js";
 import { accessService } from "../services/index.js";
 import { listConnectionLifecycleEvents } from "../services/tool-connection-activity.js";
+import { mcpToolInputSchema } from "./mcp-input-schema.js";
 
 const TOOL_ACTIVITY_EVENT_TYPES = [
   "call_completed",
@@ -172,7 +173,7 @@ async function handleMcpGatewayProtocol(
             name: tool.name,
             title: tool.displayName,
             description: tool.description,
-            inputSchema: tool.parametersSchema ?? { type: "object", properties: {} },
+            inputSchema: mcpToolInputSchema(tool.parametersSchema),
             })),
             {
               name: "paperclip_list_resources",
