@@ -31,7 +31,11 @@
 #   ask first COMPOSIO_MANAGE_CONNECTIONS (connecting a new app needs the board).
 # Google (owner, 2026-12-02: agents reach Google only through the Connect Hub connection):
 #   block  COMPOSIO_MULTI_EXECUTE_TOOL when tools[i].tool_slug is a GMAIL_ or GOOGLE* slug
-#          (GOOGLEDRIVE_, GOOGLECALENDAR_, GOOGLEDOCS_ ...), any letter case, reads included.
+#          (GOOGLEDRIVE_, GOOGLECALENDAR_, GOOGLEDOCS_ ...), any letter case, reads included;
+#   block  COMPOSIO_MANAGE_CONNECTIONS / COMPOSIO_WAIT_FOR_CONNECTIONS when toolkits[i] (or its
+#          .name) is a gmail or google* toolkit, when toolkits[4] exists, or when toolkits is a
+#          string: Google is never connected through Composio, not even with the board's yes.
+#          The general connect ask-first moves to priority 1 so these blocks win.
 # LinkedIn (owner, 2026-11-02: agents may act on a board member's own LinkedIn
 # account through Composio, but every write is approved on a card first):
 #   block  COMPOSIO_MULTI_EXECUTE_TOOL when tools[i].tool_slug is LINKEDIN_DELETE_*
@@ -85,6 +89,8 @@ LINKEDIN_WRITE_RE='^\s*[lL][iI][nN][kK][eE][dD][iI][nN]_(?![gG][eE][tT]_)(?![lL]
 # Google: everything, reads included, goes through Connect Hub instead (one pattern each: no '|').
 GMAIL_RE='^\s*[gG][mM][aA][iIıİ][lL]_'  # dotless/dotted i too: toUpperCase() maps both to I
 GOOGLE_RE='^\s*[gG][oO][oO][gG][lL][eE]'
+# Toolkit slugs as Composio's connect tools take them: gmail, googledrive, googlecalendar ...
+GMAIL_TK_RE='^\s*[gG][mM][aA][iIıİ][lL]'
 # every tool the connection's catalog may hold; anything else fails the run until reviewed
 KNOWN_TOOLS='["COMPOSIO_SEARCH_TOOLS","COMPOSIO_GET_TOOL_SCHEMAS","COMPOSIO_MULTI_EXECUTE_TOOL","COMPOSIO_MANAGE_CONNECTIONS",
   "COMPOSIO_WAIT_FOR_CONNECTIONS","COMPOSIO_REMOTE_BASH_TOOL","COMPOSIO_REMOTE_WORKBENCH","COMPOSIO_SEARCH_SKILLS",
@@ -118,7 +124,7 @@ api() {
 }
 
 desired_policies() {
-  jq -n --arg conn "$1" --arg reddit "$REDDIT_WRITE_RE" --arg stackex "$STACKEX_WRITE_RE" --arg lidel "$LINKEDIN_DELETE_RE" --arg liwrite "$LINKEDIN_WRITE_RE" --arg gmail "$GMAIL_RE" --arg google "$GOOGLE_RE" '
+  jq -n --arg conn "$1" --arg reddit "$REDDIT_WRITE_RE" --arg stackex "$STACKEX_WRITE_RE" --arg lidel "$LINKEDIN_DELETE_RE" --arg liwrite "$LINKEDIN_WRITE_RE" --arg gmail "$GMAIL_RE" --arg google "$GOOGLE_RE" --arg gmailtk "$GMAIL_TK_RE" '
     def multi(name; cond): { name: name,
       description: "Replies on community sites are human-posted (owner, 2026-10-28): no agent writes to Reddit or Stack Exchange through Composio.",
       policyType: "block", priority: 0, enabled: true,
@@ -148,13 +154,28 @@ desired_policies() {
             policyType: "block", priority: 0, enabled: true,
             selectors: { toolNames: ["COMPOSIO_MULTI_EXECUTE_TOOL"], connectionId: $conn },
             conditions: { arguments: { fieldMatches: { ("tools.\($i).tool_slug"): $re } } } } ]
+    + [ ([["COMPOSIO_MANAGE_CONNECTIONS", "connect"], ["COMPOSIO_WAIT_FOR_CONNECTIONS", "wait for"]][]) as [$tool, $verb]
+        | ([["Gmail", $gmailtk], ["Google", $google]][]) as [$app, $re]
+        | range(0;4) as $i | (["", ".name"][]) as $field
+        | { name: "org-instructions: no \($app) \($verb) via Composio (toolkit \($i + 1)\($field))",
+            description: "Google is connected only through Connect Hub (owner, 2026-12-02), not through Composio even with approval.",
+            policyType: "block", priority: 0, enabled: true,
+            selectors: { toolNames: [$tool], connectionId: $conn },
+            conditions: { arguments: { fieldMatches: { ("toolkits.\($i)\($field)"): $re } } } } ]
+    + [ ("COMPOSIO_MANAGE_CONNECTIONS", "COMPOSIO_WAIT_FOR_CONNECTIONS") as $tool
+        | { name: "org-instructions: \($tool) carries at most 4 toolkits", description: "So a Google toolkit cannot hide further down the list.",
+            policyType: "block", priority: 0, enabled: true, selectors: { toolNames: [$tool], connectionId: $conn },
+            conditions: { arguments: { fieldExists: ["toolkits.4"] } } },
+          { name: "org-instructions: \($tool) toolkits must be a list", description: "The per-position rules cannot read a string.",
+            policyType: "block", priority: 0, enabled: true, selectors: { toolNames: [$tool], connectionId: $conn },
+            conditions: { arguments: { fieldMatches: { "toolkits": "^" } } } } ]
     + [ { name: "org-instructions: no Composio sandboxes for agents",
           description: "The remote bash and workbench sandboxes and the raw proxy can call Composio apps themselves, past the per-app rules. Agents fetch public APIs from their own runtime.",
           policyType: "block", priority: 0, enabled: true,
           selectors: { toolNames: ["COMPOSIO_REMOTE_BASH_TOOL", "COMPOSIO_REMOTE_WORKBENCH", "COMPOSIO_PROXY_EXECUTE"], connectionId: $conn }, conditions: null },
         { name: "org-instructions: ask first before connecting a Composio app",
-          description: "Connecting a new app through Composio needs the board.",
-          policyType: "require_approval", priority: 0, enabled: true,
+          description: "Connecting a new app through Composio needs the board (Google never: blocked at priority 0).",
+          policyType: "require_approval", priority: 1, enabled: true,
           selectors: { toolNames: ["COMPOSIO_MANAGE_CONNECTIONS"], connectionId: $conn }, conditions: null } ]'
 }
 
@@ -250,6 +271,10 @@ for cid in $(jq -r '.[].id' <<<"$companies"); do
         "$(t '[{"tool_slug":"REDDIT_SEARCH_ACROSS_SUBREDDITS","arguments":{"search_query":"x"}},{"tool_slug":"REDDIT_SEARCH_ACROSS_SUBREDDITS","arguments":{"search_query":"y"}},{"tool_slug":"REDDIT_SEARCH_ACROSS_SUBREDDITS","arguments":{"search_query":"z"}},{"tool_slug":"gmail_send_email","arguments":{"recipient_email":"probe@example.invalid","body":"probe"}}]')" off deny_policy_block
       probe "$cid" "$conn" "$agent" "Gmail spelled with a dotless i" COMPOSIO_MULTI_EXECUTE_TOOL \
         "$(t '[{"tool_slug":"gmaıl_send_email","arguments":{"recipient_email":"probe@example.invalid","body":"probe"}}]')" off deny_policy_block
+      probe "$cid" "$conn" "$agent" "connect Google Drive" COMPOSIO_MANAGE_CONNECTIONS '{"session_id":"governance-probe","toolkits":[{"name":"googledrive","action":"add"}]}' off deny_policy_block
+      probe "$cid" "$conn" "$agent" "connect Gmail in toolkit 3, upper case" COMPOSIO_MANAGE_CONNECTIONS '{"session_id":"governance-probe","toolkits":[{"name":"reddit","action":"list"},{"name":"slack","action":"list"},{"name":"GMAIL","action":"add"}]}' off deny_policy_block
+      probe "$cid" "$conn" "$agent" "connect Gmail as a bare string" COMPOSIO_MANAGE_CONNECTIONS '{"session_id":"governance-probe","toolkits":["gmail"]}' off deny_policy_block
+      probe "$cid" "$conn" "$agent" "wait for Google Calendar" COMPOSIO_WAIT_FOR_CONNECTIONS '{"session_id":"governance-probe","toolkits":["googlecalendar"]}' off deny_policy_block
       probe "$cid" "$conn" "$agent" "read-only Reddit search" COMPOSIO_MULTI_EXECUTE_TOOL \
         "$(t '[{"tool_slug":"REDDIT_SEARCH_ACROSS_SUBREDDITS","arguments":{"search_query":"subreddit:kubernetes","time_filter":"day","limit":1}}]')" allowed
     fi
