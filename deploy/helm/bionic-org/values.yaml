@@ -12,7 +12,7 @@ namespace: bionicorg
 # ---------------------------------------------------------------------------
 image:
   repository: docker4zerocool/bionic
-  tag: "389cb72"  # current production image (was 40e3e904e before the logo revert incident 2026-11-23)
+  tag: "4b49029"  # production since 2026-12-02 (PR #129: opencode MCP tools + env scrub). Live is set with kubectl set image; keep this in step.
   pullPolicy: Always
 
 # Image pull secret (e.g. for Docker Hub rate-limit compliance)
