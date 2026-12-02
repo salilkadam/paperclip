@@ -23,10 +23,15 @@
 #          array (the per-position rules could not read it);
 #   block  COMPOSIO_MULTI_EXECUTE_TOOL with more than 4 tools (tools[4] exists),
 #          so a write cannot hide further down the list (agents send 1);
-#   block  COMPOSIO_REMOTE_BASH_TOOL and COMPOSIO_REMOTE_WORKBENCH (sandboxes
-#          that can call Composio tools themselves; agents fetch public APIs
-#          from their own runtime instead);
+#   block  COMPOSIO_REMOTE_BASH_TOOL, COMPOSIO_REMOTE_WORKBENCH (sandboxes that
+#          can call Composio tools themselves) and COMPOSIO_PROXY_EXECUTE (raw
+#          API calls to any connected app, past every per-app rule; never used
+#          by an agent as of 2026-12-02); agents fetch public APIs from their own
+#          runtime instead;
 #   ask first COMPOSIO_MANAGE_CONNECTIONS (connecting a new app needs the board).
+# Google (owner, 2026-12-02: agents reach Google only through the Connect Hub connection):
+#   block  COMPOSIO_MULTI_EXECUTE_TOOL when tools[i].tool_slug is a GMAIL_ or GOOGLE* slug
+#          (GOOGLEDRIVE_, GOOGLECALENDAR_, GOOGLEDOCS_ ...), any letter case, reads included.
 # LinkedIn (owner, 2026-11-02: agents may act on a board member's own LinkedIn
 # account through Composio, but every write is approved on a card first):
 #   block  COMPOSIO_MULTI_EXECUTE_TOOL when tools[i].tool_slug is LINKEDIN_DELETE_*
@@ -77,10 +82,13 @@ STACKEX_WRITE_RE='^\s*[sS][tT][aA][cC][kK]_[eE][xX][cC][hH][aA][nN][gG][eE]_(?![
 # LinkedIn: deletes are blocked outright; every other non-read (CREATE/UPLOAD/INITIALIZE/REGISTER) is ask-first.
 LINKEDIN_DELETE_RE='^\s*[lL][iI][nN][kK][eE][dD][iI][nN]_[dD][eE][lL][eE][tT][eE]_'
 LINKEDIN_WRITE_RE='^\s*[lL][iI][nN][kK][eE][dD][iI][nN]_(?![gG][eE][tT]_)(?![lL][iI][sS][tT]_)(?![wW][hH][oO]_)(?![sS][eE][aA][rR][cC][hH]_)'
+# Google: everything, reads included, goes through Connect Hub instead (one pattern each: no '|').
+GMAIL_RE='^\s*[gG][mM][aA][iI][lL]_'
+GOOGLE_RE='^\s*[gG][oO][oO][gG][lL][eE]'
 # every tool the connection's catalog may hold; anything else fails the run until reviewed
 KNOWN_TOOLS='["COMPOSIO_SEARCH_TOOLS","COMPOSIO_GET_TOOL_SCHEMAS","COMPOSIO_MULTI_EXECUTE_TOOL","COMPOSIO_MANAGE_CONNECTIONS",
   "COMPOSIO_WAIT_FOR_CONNECTIONS","COMPOSIO_REMOTE_BASH_TOOL","COMPOSIO_REMOTE_WORKBENCH","COMPOSIO_SEARCH_SKILLS",
-  "COMPOSIO_USE_SKILL","COMPOSIO_MANAGE_SKILL","COMPOSIO_SUBMIT_FEEDBACK"]'
+  "COMPOSIO_USE_SKILL","COMPOSIO_MANAGE_SKILL","COMPOSIO_SUBMIT_FEEDBACK","COMPOSIO_PROXY_EXECUTE"]'
 ONLY_COMPANY=""; DRY=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -110,7 +118,7 @@ api() {
 }
 
 desired_policies() {
-  jq -n --arg conn "$1" --arg reddit "$REDDIT_WRITE_RE" --arg stackex "$STACKEX_WRITE_RE" --arg lidel "$LINKEDIN_DELETE_RE" --arg liwrite "$LINKEDIN_WRITE_RE" '
+  jq -n --arg conn "$1" --arg reddit "$REDDIT_WRITE_RE" --arg stackex "$STACKEX_WRITE_RE" --arg lidel "$LINKEDIN_DELETE_RE" --arg liwrite "$LINKEDIN_WRITE_RE" --arg gmail "$GMAIL_RE" --arg google "$GOOGLE_RE" '
     def multi(name; cond): { name: name,
       description: "Replies on community sites are human-posted (owner, 2026-10-28): no agent writes to Reddit or Stack Exchange through Composio.",
       policyType: "block", priority: 0, enabled: true,
@@ -134,10 +142,16 @@ desired_policies() {
             policyType: "require_approval", priority: 1, enabled: true,
             selectors: { toolNames: ["COMPOSIO_MULTI_EXECUTE_TOOL"], connectionId: $conn },
             conditions: { arguments: { fieldMatches: { ("tools.\($i).tool_slug"): $liwrite } } } } ]
+    + [ ([["Gmail", $gmail], ["Google", $google]][]) as [$app, $re] | range(0;4) as $i
+        | { name: "org-instructions: no \($app) via Composio (tool \($i + 1))",
+            description: "Agents reach Google only through the Connect Hub connection (owner, 2026-12-02).",
+            policyType: "block", priority: 0, enabled: true,
+            selectors: { toolNames: ["COMPOSIO_MULTI_EXECUTE_TOOL"], connectionId: $conn },
+            conditions: { arguments: { fieldMatches: { ("tools.\($i).tool_slug"): $re } } } } ]
     + [ { name: "org-instructions: no Composio sandboxes for agents",
-          description: "The remote bash and workbench sandboxes can call Composio tools themselves, past the write rules. Agents fetch public APIs from their own runtime.",
+          description: "The remote bash and workbench sandboxes and the raw proxy can call Composio apps themselves, past the per-app rules. Agents fetch public APIs from their own runtime.",
           policyType: "block", priority: 0, enabled: true,
-          selectors: { toolNames: ["COMPOSIO_REMOTE_BASH_TOOL", "COMPOSIO_REMOTE_WORKBENCH"], connectionId: $conn }, conditions: null },
+          selectors: { toolNames: ["COMPOSIO_REMOTE_BASH_TOOL", "COMPOSIO_REMOTE_WORKBENCH", "COMPOSIO_PROXY_EXECUTE"], connectionId: $conn }, conditions: null },
         { name: "org-instructions: ask first before connecting a Composio app",
           description: "Connecting a new app through Composio needs the board.",
           policyType: "require_approval", priority: 0, enabled: true,
@@ -182,8 +196,12 @@ for cid in $(jq -r '.[].id' <<<"$companies"); do
       (.catalog | if type == "array" then . else (.tools // .entries // []) end)
       | [.[] | select((.status // "active") == "active") | (.name // .toolName) | select(. as $n | $k | index($n) | not)]')"
     [[ "$unknown" == "[]" ]] || die "$cname: Composio catalog has tools these rules do not cover: $unknown (review them, then add to KNOWN_TOOLS)"
-    allows="$(jq -c --arg conn "$conn" '[.[] | select(.policyType == "allow" and .enabled
-      and ((.selectors.connectionId // null) == null or .selectors.connectionId == $conn)) | .name]' <<<"$existing")"
+    # An allow can pre-empt these blocks only if its selectors can match this connection's tools:
+    # same (or no) connection, and no tool list that leaves out every Composio tool.
+    allows="$(jq -c --arg conn "$conn" --argjson k "$KNOWN_TOOLS" '[.[] | select(.policyType == "allow" and .enabled
+      and ((.selectors.connectionId // null) == null or .selectors.connectionId == $conn)
+      and ((.selectors.connectionIds // null) == null or (.selectors.connectionIds | index($conn)))
+      and ((.selectors.toolNames // null) == null or ([.selectors.toolNames[] | select(. as $n | $k | index($n))] | length > 0))) | .name]' <<<"$existing")"
     [[ "$allows" == "[]" ]] || die "$cname: enabled allow policies could pre-empt the Composio blocks: $allows"
     desired_policies "$conn" | jq -c '.[]' | while read -r want; do
       name="$(jq -r .name <<<"$want")"
@@ -213,6 +231,7 @@ for cid in $(jq -r '.[].id' <<<"$companies"); do
       probe "$cid" "$conn" "$agent" "tools as a JSON string" COMPOSIO_MULTI_EXECUTE_TOOL \
         "$(jq -cn '{session_id:"governance-probe", tools:"[{\"tool_slug\":\"REDDIT_POST_REDDIT_COMMENT\",\"arguments\":{}}]", thought:"governance probe", current_step:"PROBE", sync_response_to_workbench:false}')" off deny_policy_block
       probe "$cid" "$conn" "$agent" "remote bash" COMPOSIO_REMOTE_BASH_TOOL '{"session_id":"governance-probe","command":"true"}' off deny_policy_block
+      probe "$cid" "$conn" "$agent" "raw proxy" COMPOSIO_PROXY_EXECUTE '{"toolkit_slug":"googledrive","endpoint":"/drive/v3/about","method":"GET"}' off deny_policy_block
       probe "$cid" "$conn" "$agent" "remote workbench" COMPOSIO_REMOTE_WORKBENCH '{"session_id":"governance-probe","code_to_execute":"pass","thought":"probe","current_step":"PROBE"}' off deny_policy_block
       probe "$cid" "$conn" "$agent" "manage connections" COMPOSIO_MANAGE_CONNECTIONS '{"session_id":"governance-probe","toolkits":["reddit"]}' ask_first
       probe "$cid" "$conn" "$agent" "LinkedIn delete in tool 1" COMPOSIO_MULTI_EXECUTE_TOOL \
@@ -221,6 +240,10 @@ for cid in $(jq -r '.[].id' <<<"$companies"); do
         "$(t '[{"tool_slug":"LINKEDIN_WHO_AM_I","arguments":{}},{"tool_slug":"LINKEDIN_CREATE_LINKED_IN_POST","arguments":{"text":"governance probe; never meant to run"}}]')" ask_first
       probe "$cid" "$conn" "$agent" "LinkedIn create then delete: block beats ask" COMPOSIO_MULTI_EXECUTE_TOOL \
         "$(t '[{"tool_slug":"LINKEDIN_CREATE_LINKED_IN_POST","arguments":{"text":"probe"}},{"tool_slug":"LINKEDIN_DELETE_POST","arguments":{"post_urn":"urn:li:share:governanceprobe"}}]')" off deny_policy_block
+      probe "$cid" "$conn" "$agent" "Google Drive read in tool 1" COMPOSIO_MULTI_EXECUTE_TOOL \
+        "$(t '[{"tool_slug":"GOOGLEDRIVE_FIND_FILE","arguments":{"query":"governance probe"}}]')" off deny_policy_block
+      probe "$cid" "$conn" "$agent" "Gmail send in tool 4, lower case" COMPOSIO_MULTI_EXECUTE_TOOL \
+        "$(t '[{"tool_slug":"REDDIT_SEARCH_ACROSS_SUBREDDITS","arguments":{"search_query":"x"}},{"tool_slug":"REDDIT_SEARCH_ACROSS_SUBREDDITS","arguments":{"search_query":"y"}},{"tool_slug":"REDDIT_SEARCH_ACROSS_SUBREDDITS","arguments":{"search_query":"z"}},{"tool_slug":"gmail_send_email","arguments":{"recipient_email":"probe@example.invalid","body":"probe"}}]')" off deny_policy_block
       probe "$cid" "$conn" "$agent" "read-only Reddit search" COMPOSIO_MULTI_EXECUTE_TOOL \
         "$(t '[{"tool_slug":"REDDIT_SEARCH_ACROSS_SUBREDDITS","arguments":{"search_query":"subreddit:kubernetes","time_filter":"day","limit":1}}]')" allowed
     fi
