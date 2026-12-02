@@ -28,11 +28,19 @@ describe("scrubInheritedServerSecrets", () => {
       MINIO_ROOT_PASSWORD: "p",
       GOOGLE_APPLICATION_CREDENTIALS: "/x.json",
       CACHE_DSN: "redis://default:pw@redis:6379",
+      SENTRY_URL: "https://abc123@sentry.example/1",
+      HOOK_URL: "https://hooks.example/x?token=abc",
+      DB_PASS: "p",
+      KUBECONFIG: "/root/.kube/config",
+      VAULT_ADDR: "http://vault:8200",
+      PGPASSFILE: "/x",
+      HTTPS_PROXY: "http://user:pw@proxy:3128",
+      no_proxy: "localhost",
       PATH: "/usr/bin",
       HOME: "/paperclip",
       NODE_ENV: "production",
       PUBLIC_URL: "https://org.example",
-    })).toEqual({ PATH: "/usr/bin", HOME: "/paperclip", NODE_ENV: "production", PUBLIC_URL: "https://org.example" });
+    })).toEqual({ HTTPS_PROXY: "http://user:pw@proxy:3128", no_proxy: "localhost", PATH: "/usr/bin", HOME: "/paperclip", NODE_ENV: "production", PUBLIC_URL: "https://org.example" });
   });
 
   it("is applied by runChildProcess only when asked, and never to the run's own env", async () => {

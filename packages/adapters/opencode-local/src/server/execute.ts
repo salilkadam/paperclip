@@ -342,7 +342,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   const preparedRuntimeConfig = await prepareOpenCodeRuntimeConfig({
     env,
     config,
-    mcpServers: ctx.runtimeMcp?.getServers() ?? [],
+    // Local runs only: the gateway URLs are this server's, and the config (with run tokens) would otherwise be
+    // shipped to a remote target's disk.
+    mcpServers: executionTargetIsRemote ? [] : ctx.runtimeMcp?.getServers() ?? [],
   });
   const localRuntimeConfigHome =
     preparedRuntimeConfig.notes.length > 0 ? preparedRuntimeConfig.env.XDG_CONFIG_HOME : "";

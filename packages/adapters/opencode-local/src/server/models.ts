@@ -5,6 +5,7 @@ import {
   asString,
   ensurePathInEnv,
   runChildProcess,
+  scrubInheritedServerSecrets,
 } from "@paperclipai/adapter-utils/server-utils";
 import { isValidOpenCodeModelId } from "../index.js";
 
@@ -161,7 +162,8 @@ export async function discoverOpenCodeModels(
   // Prevent OpenCode from writing an opencode.json into the working directory.
   const runtimeEnv = normalizeEnv(
     ensurePathInEnv({
-      ...process.env,
+      // Same inheritance as the agent run: the model check must not see credentials the run will not have.
+      ...scrubInheritedServerSecrets(process.env),
       ...env,
       ...(resolvedHome ? { HOME: resolvedHome } : {}),
       OPENCODE_DISABLE_PROJECT_CONFIG: "true",
@@ -179,6 +181,7 @@ export async function discoverOpenCodeModels(
       {
         cwd,
         env: runtimeEnv,
+        scrubInheritedSecrets: true,
         timeoutSec: MODELS_DISCOVERY_TIMEOUT_MS / 1000,
         graceSec: 3,
         onLog: async () => {},
