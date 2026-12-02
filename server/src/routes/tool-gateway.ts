@@ -18,6 +18,7 @@ import { forbidden, HttpError } from "../errors.js";
 import { accessService } from "../services/index.js";
 import { listConnectionLifecycleEvents } from "../services/tool-connection-activity.js";
 import { mcpToolInputSchema } from "./mcp-input-schema.js";
+import { logger } from "../middleware/logger.js";
 
 const TOOL_ACTIVITY_EVENT_TYPES = [
   "call_completed",
@@ -173,7 +174,8 @@ async function handleMcpGatewayProtocol(
             name: tool.name,
             title: tool.displayName,
             description: tool.description,
-            inputSchema: mcpToolInputSchema(tool.parametersSchema),
+            inputSchema: mcpToolInputSchema(tool.parametersSchema, (reason) =>
+              logger.warn({ tool: tool.name, reason }, "tools/list: repaired an input schema MCP clients would reject")),
             })),
             {
               name: "paperclip_list_resources",
