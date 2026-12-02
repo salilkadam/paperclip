@@ -303,7 +303,16 @@ the instance (see `deploy/scripts/brev-heartbeat.sh`).
 
 ## Google Drive artifact space ("AI Team")
 
-Agent-created documents are dropped into the approved Google Drive space
+**Since 2026-12-02 agents reach Google only through the Connect Hub connection** (owner's rule).
+Each company has its own "AI Team" space: Reliora's is the one below, in the
+Reliora Google account's Drive; Bionic's is in the Bionic Google account's Drive (layout
+below). `deploy/scripts/agents-drive-via-connect-hub.mjs` writes each agent's Drive section
+(folder ids, `hub_execute google-drive.drive_create_file_from_text`, `hub_read
+google-drive.drive_list_files`); re-run it after hiring an agent or changing a folder. The
+`Loc-Google Workspace` connection is disabled in Reliora and archived in Bionic; the history
+below documents it for the AgentMail plugin, which still files attachments through gworkspace.
+
+Agent-created documents were previously dropped into the approved Google Drive space
 "AI Team" (folder id `1MmJAx3Rkag90KSSlFISiVvkuWwvO38dK`) via the
 `Loc-Google Workspace` MCP connection (`https://mcp.baisoln.com/gworkspace/mcp`,
 Kong `apikey` header from the `loc-gworkspace-apikey` Paperclip secret).
@@ -621,16 +630,32 @@ renewal is how `t6-apps/vault/admin_token` died.
 Each folder contains an `OWNER.md` naming the accountable role and its
 Paperclip agent ids; `README.md` at the root restates the convention.
 
+### Bionic layout (Bionic Google account's Drive, created 2026-12-02)
+
+| Folder | ID |
+|---|---|
+| AI Team (root) | `1vBnrjeB9EMhKY3UJUz2jP8ImqxeB5fbG` |
+| CEO | `1Jx02RsH9AtFdyUNwcXKoOuoeW3t47hyx` |
+| CMO | `1bEufMzu17Y0UlD7mNrhbj7qwea0lhOwA` |
+| CIO | `1VXRL4j2FXLiVOZSit9fu_rUn8M4jipKw` |
+| COO | `1Fj3XUiISm1FgXgVXV3yuNd4evdyEGCmX` |
+| CLO | `1s_2r0xbsVDsuWzklZ_OVYXl5pzMkUAlM` |
+| WebEngineer | `12LuxWo8BEqszJWUsIn78-tMZAePtIl4Z` |
+| Content Marketer | `1Rd5vPOFlrb9rTyZyc2FXT45bIDdeMEMT` |
+| Legal Counsel | `1mC1dybOLrnkGipAPZhnIrFxcu0q_XzHy` |
+| _shared | `1X9zUrghDbJ419I2JG9vLmhWuyqdMaCwM` |
+
+Agents without a role folder save to their company's `_shared` with the role as a file-name prefix.
+
 ### Rules for agents
 
-- Always pass your role folder's `folder_id` to `gw_create_file` — never
-  drop artifacts at the AI Team root or outside it.
+- Save with Connect Hub `hub_execute` `google-drive.drive_create_file_from_text`, always with your
+  role folder as `parent_folder_id` — never at the AI Team root or outside it.
 - Drive-side `owner` is always the single linked OAuth account; role
   ownership is expressed by folder placement + `OWNER.md`, not Drive ACLs.
   (Strict per-role Drive ownership would need per-role Google accounts or
   a Shared Drive — not set up.)
-- `gw_list_files` has no `folder_id` argument: filter with a Drive query,
-  e.g. `'<folder_id>' in parents and trashed=false`.
+- List a folder with `hub_read` `google-drive.drive_list_files` `{folder_id}`.
 
 ### Reseed after disaster
 

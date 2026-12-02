@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 /**
- * fix-agent-drive-access.mjs — make the Loc-* MCP tools reach agent RUNTIMEs
- * and teach every Reliora role agent the Google Drive publication rule.
+ * fix-agent-drive-access.mjs — make the Loc-* MCP tools reach agent RUNTIMEs.
+ *
+ * Google is no longer reached through Loc-Google Workspace (disabled; owner 2026-12-02: all agent
+ * Google access goes through Connect Hub). Its install and the old Drive instructions block were removed
+ * from this script; agents-drive-via-connect-hub.mjs writes the Drive instructions now.
  *
  * Root cause this script fixes: a connection being "active" with a company-
  * scoped tool PROFILE binding is NOT enough. buildPaperclipRuntimeMcpServers
@@ -12,8 +15,6 @@
  * What it does (idempotent):
  *  1. PUT /tool-connections/:id/installs -> [{targetType:"company"}] for every
  *     Loc-* connection (Loc-OpenProject keeps its two explicit agent installs).
- *  2. Patches each role agent's instructions entry file with the mandatory
- *     "Google Drive artifact publication" block naming its role folder id.
  *
  * Run from inside the bionic-org app pod (API on localhost:3100):
  *   PAPERCLIP_BOARD_TOKEN=pcp_board_... node - < fix-agent-drive-access.mjs
@@ -31,7 +32,6 @@ const H = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json"
 // connection id -> desired installs (PUT is a full replace of the install set)
 const company = [{ targetType: "company", targetId: COMPANY }];
 const INSTALLS = {
-  "78ad5e0e-8c3c-43ab-af13-eff20e870998": company, // Loc-Google Workspace
   "7ba9667a-88e9-43e9-8082-6b57f66aab27": company, // Loc-AI
   "e72d695c-d42b-445e-b99d-8fa0591867f0": company, // Loc-API Gateway
   "9c736f34-b456-4b5a-a3a3-b8668548ef46": company, // Loc-Calculator
@@ -57,19 +57,6 @@ const INSTALLS = {
   ],
 };
 
-// agent id -> [role, Drive role-folder id] (folder ids pinned in deploy/README.md)
-const AGENTS = {
-  "73cae9f9-b419-48f1-b395-7e7e8c41048d": ["CEO", "1XGRgQDdZZOeDwVU9omlg6bNE5eEaZFeC"],
-  "70499d70-c8de-4a11-b75f-70596e18e7e2": ["COO", "1-UGS4ohfHND3mi1LBIX4eJUln6mxw2ey"],
-  "84d36e9e-e1f3-40d2-b36c-3c52140039a5": ["CMO", "10Ncj5HLJW0NdX0asahftmL1yPmO0W0P3"],
-  "fb6429f4-d521-4034-ad56-dc3f951711bf": ["CIO", "1AZI8sLSO5hjx9B9D2HEfEfYysRg4kdCo"],
-  "9ca37669-bd76-4389-97b5-b1c677fedac2": ["CLO", "1APCrCwB98knSn7GYjUXpURlhuVRISmZb"],
-  "80214764-0c4d-43d5-b495-4cc8eee1b0d0": ["Project Manager", "1RPveSfN6e8zCmnJwNBk5o3G9JVooAimM"],
-  "6c3d9ec8-604d-4621-98b3-761931c72225": ["Sr. Engineer", "16QRpoyGqlaVFTosGBRfoiBg0dkMzY0Y5"],
-};
-
-const MARKER = "Google Drive artifact publication";
-
 async function api(method, path, body) {
   const r = await fetch(BASE + "/api" + path, {
     method,
@@ -82,54 +69,11 @@ async function api(method, path, body) {
   return { s: r.status, j };
 }
 
-function driveBlock(role, folderId) {
-  return [
-    "## Google Drive artifact publication (mandatory)",
-    "",
-    "Final document artifacts MUST also be saved to the organization Google Drive space \"AI Team\" using the Google Workspace MCP tools (names start with gw_):",
-    "",
-    "- For every Drive call use tenant_id \"base\" and account \"salil-bionicaisolutions\".",
-    `- Your role folder is "${role}" with folder_id \`${folderId}\`. Publish final artifacts there with gw_create_file (tenant_id, account, name, content, mime_type, folder_id).`,
-    "- Cross-role or shared documents go to folder_id `1X3mLZ0IP1pJDJtMm5WZwoAzBb_qoh5dz` (\"_shared\").",
-    "- Paste the returned webViewLink into the final issue comment of the task.",
-    "- Never create files at the AI Team root (1MmJAx3Rkag90KSSlFISiVvkuWwvO38dK) or outside the AI Team space.",
-    "- Work-in-progress drafts stay in the Paperclip issue/workspace; only final artifacts are published.",
-    "- To list a folder use gw_list_files with query: '<folder_id>' in parents and trashed=false (there is no folder_id argument).",
-  ].join("\n");
-}
-
-const report = { installs: [], agents: [] };
+const report = { installs: [] };
 
 for (const [conn, installs] of Object.entries(INSTALLS)) {
   const r = await api("PUT", `/tool-connections/${conn}/installs`, { installs });
   report.installs.push(`${conn.slice(0, 8)} -> ${r.s}${r.s >= 300 ? " " + JSON.stringify(r.j).slice(0, 160) : ""}`);
-}
-
-for (const [id, [role, folderId]] of Object.entries(AGENTS)) {
-  try {
-    const b = await api("GET", `/agents/${id}/instructions-bundle`);
-    if (b.s !== 200) { report.agents.push(`${id.slice(0, 8)} bundle-get ${b.s}`); continue; }
-    const entry = b.j.entryFile || "AGENTS.md";
-    const f = await api("GET", `/agents/${id}/instructions-bundle/file?path=${encodeURIComponent(entry)}`);
-    if (f.s === 404) {
-      // No entry file yet: create one (default role bundle is still appended at runtime).
-      const u = await api("PUT", `/agents/${id}/instructions-bundle/file`, {
-        path: entry, content: `# Role instructions\n\n${driveBlock(role, folderId)}`, baseRevisionId: null,
-      });
-      report.agents.push(`${id.slice(0, 8)} ${role} CREATE ${u.s}`);
-      continue;
-    }
-    if (f.s !== 200) { report.agents.push(`${id.slice(0, 8)} file-get ${f.s}`); continue; }
-    const content = typeof f.j.content === "string" ? f.j.content : "";
-    if (content.includes(MARKER)) { report.agents.push(`${id.slice(0, 8)} SKIP already-patched`); continue; }
-    const rev = f.j.baseRevisionId ?? f.j.revisionId ?? f.j.revision?.id ?? null;
-    const u = await api("PUT", `/agents/${id}/instructions-bundle/file`, {
-      path: entry, content: `${content ? content + "\n\n" : ""}${driveBlock(role, folderId)}`, baseRevisionId: rev,
-    });
-    report.agents.push(`${id.slice(0, 8)} ${role} PUT ${u.s}`);
-  } catch (e) {
-    report.agents.push(`${id.slice(0, 8)} ERR ${e.message}`);
-  }
 }
 
 console.log(JSON.stringify(report, null, 1));

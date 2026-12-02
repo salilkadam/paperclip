@@ -12,8 +12,10 @@
 #
 # Per company it:
 #   1. ensures two company policies, by exact name, over the C-level agents:
-#      allow gw_create_file/gw_create_folder on the Google Workspace connection,
-#      then block every non-read tool on every connection. The allow has the
+#      allow hub_execute on the Connect Hub connection (Google Drive is the only app it
+#      reaches for them: setup-connecthub-governance.sh blocks every other app at priority 7,
+#      and this script refuses to add the allow until that block is in place; owner 2026-12-02:
+#      all Google access goes through Connect Hub), then block every non-read tool on every connection. The allow has the
 #      lower priority number, so it is evaluated first. A write tool added later
 #      is blocked by default. BOARD_REPORT_TOOLS (space-separated exact tool
 #      names) adds an allow for the tools C-level agents report to the board with.
@@ -50,8 +52,10 @@
 set -euo pipefail
 
 API="${PAPERCLIP_API_BASE:-https://org.baisoln.com}"
-WORKSPACE_CONN="${WORKSPACE_CONN_NAME:-Loc-Google Workspace}"
-DRIVE_WRITE_TOOLS='["gw_create_file","gw_create_folder"]'
+# The Drive write route: the company's Connect Hub connection (sourceTemplateKey "connecthub").
+WORKSPACE_CONN="Connect Hub"
+DRIVE_WRITE_TOOLS='["hub_execute"]'
+HUB_DRIVE_ONLY_POLICY="connect-hub: C-level agents write only to Google Drive"
 NON_READ_RISKS='["low","medium","high","critical","write","destructive"]'
 ALLOW_POLICY="job-function: C-level agents write to Google Drive"
 REPORT_POLICY="job-function: C-level agents report to the board"
@@ -236,8 +240,16 @@ while read -r cid; do
   while read -r aid; do ensure_instructions "$aid" "$WORK/reporting.md" reporting-line; done < <(jq -r '.[]' <<<"$workers")
 
   conns="$(api GET "/companies/$cid/tools/connections" | jq '(if type=="array" then . else .connections end) | [.[] | select(.status=="active")]')"
-  ws="$(jq -r --arg n "$WORKSPACE_CONN" '[.[] | select(.name==$n)][0].id // empty' <<<"$conns")"
-  if [[ -z "$ws" ]]; then pending "$cname has no active '$WORKSPACE_CONN' connection, skipped: blocking now would leave C-level agents no place to write"; continue; fi
+  ws="$(jq -r '[.[] | select((.config.sourceTemplateKey // .transportConfig.sourceTemplateKey // "") == "connecthub")]
+      | if length == 1 then .[0].id else empty end' <<<"$conns")"
+  if [[ -z "$ws" ]]; then pending "$cname needs exactly one active $WORKSPACE_CONN connection, skipped: blocking now would leave C-level agents no place to write"; continue; fi
+  # The allow below opens hub_execute to every app the hub reaches. Only the Drive-only block of
+  # setup-connecthub-governance.sh (evaluated first) narrows it to Google Drive, so it must exist and cover every C-level agent.
+  jq -e --arg n "$HUB_DRIVE_ONLY_POLICY" --arg c "$ws" --argjson a "$clevel" '(if type=="array" then . else .policies end)
+      | any(.[]; .enabled and .name == $n and .policyType == "block" and .selectors.connectionId == $c
+            and (.priority < 10) and ((.selectors.agentIds // []) as $have | all($a[]; . as $x | $have | index($x))))' \
+      <<<"$(api GET "/companies/$cid/tools/policies")" >/dev/null \
+    || { pending "$cname: '$HUB_DRIVE_ONLY_POLICY' is missing or does not cover every C-level agent; run setup-connecthub-governance.sh first. Nothing was changed for this company"; continue; }
   catalog="$(api GET "/tool-connections/$ws/catalog")"
   jq -e --argjson t "$DRIVE_WRITE_TOOLS" '[(if type=="array" then . else (.tools // .entries // .catalog // []) end) | .[]? | select((.status // "active") == "active") | .toolName] as $have | all($t[]; . as $x | $have | index($x))' <<<"$catalog" >/dev/null \
     || die "$cname: $WORKSPACE_CONN catalog lacks a Drive write tool ($DRIVE_WRITE_TOOLS). Refresh the catalog first"
