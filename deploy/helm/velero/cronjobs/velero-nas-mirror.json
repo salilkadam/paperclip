@@ -3,7 +3,6 @@
   "kind": "CronJob",
   "metadata": {
     "annotations": {},
-    "generation": 9,
     "name": "velero-nas-mirror",
     "namespace": "velero-backup"
   },
@@ -43,7 +42,7 @@
             "containers": [
               {
                 "args": [
-                  "set -e\nMC=\"mc --config-dir /tmp/.mc\"\n$MC alias set v \"http://minio.velero-backup.svc.cluster.local\" \\\n    \"$root_user\" \"$root_password\"\n# mc mirror does not create the destination when there is\n# nothing to copy, so the first run needs this.\nmkdir -p /nas/velero\n# GUARD. --remove deletes anything on the NAS that is not in\n# the bucket, so an empty or unreachable source would wipe the\n# only off-Ceph copy we have. Refuse to run in that case.\nsrc=$($MC ls v/velero/backups 2>/dev/null | grep -c . || true)\nif [ \"$src\" -eq 0 ]; then\n    echo \"REFUSING: source bucket lists no backups; not mirroring with --remove\"\n    exit 1\nfi\necho \"source has $src backup prefixes\"\necho \"=== mirroring velero bucket -> NAS ===\"\n# --overwrite --remove keeps the NAS an exact reflection, so\n# Velero's own retention (ttl) drives what is kept here too.\n$MC mirror --overwrite --remove v/velero /nas/velero\necho \"=== result ===\"\ndu -sh /nas/velero 2>/dev/null || echo \"  (destination empty)\"\ndf -h /nas | tail -1\ndate -u +\"mirror completed %Y-%m-%dT%H:%M:%SZ\" | tee /nas/LAST_MIRROR\n"
+                  "set -e\nMC=\"mc --config-dir /tmp/.mc\"\n$MC alias set v \"http://minio.velero-backup.svc.cluster.local\" \\\n    \"$root_user\" \"$root_password\"\nmkdir -p /nas/velero /nas/minio-tenant-mirror\n# GUARD. --remove deletes anything on the NAS that is not in the source, so\n# an empty or unreachable source would wipe the only off-Ceph copy.\n# (Image has no grep/sed/awk: count with wc. Fixed 2026-11-25 - the old\n# `grep -c` guard silently never fired because grep is missing.)\ncount() { $MC ls \"$1\" 2>/dev/null | wc -l | tr -d ' '; }\nsrc=$(count v/velero/backups/)\nif [ \"${src:-0}\" -eq 0 ]; then\n    echo \"REFUSING: velero bucket lists no backups; not mirroring with --remove\"\n    exit 1\nfi\necho \"source has $src backup prefixes\"\necho \"=== mirroring velero bucket -> NAS ===\"\n# --overwrite --remove keeps the NAS an exact reflection, so\n# Velero's own retention (ttl) drives what is kept here too.\n$MC mirror --overwrite --remove v/velero /nas/velero\n# Mirror of the `minio` tenant's buckets (written nightly 00:00 UTC by\n# CronJob minio-tenant-mirror). Latest versions only on the NAS; 14-day\n# version history stays in minio-velero.\nmt=$(count v/minio-tenant-mirror/)\nif [ \"${mt:-0}\" -eq 0 ]; then\n    echo \"WARNING: minio-tenant-mirror bucket empty/unreachable; skipping (not removing NAS copy)\"\nelse\n    echo \"=== mirroring minio-tenant-mirror ($mt prefixes) -> NAS ===\"\n    $MC mirror --overwrite --remove v/minio-tenant-mirror /nas/minio-tenant-mirror\nfi\necho \"=== result ===\"\ndu -sh /nas/velero /nas/minio-tenant-mirror 2>/dev/null || true\ndf -h /nas | tail -1\ndate -u +\"mirror completed %Y-%m-%dT%H:%M:%SZ\" | tee /nas/LAST_MIRROR\n"
                 ],
                 "command": [
                   "sh",
@@ -111,7 +110,7 @@
         }
       }
     },
-    "schedule": "30 4 * * *",
+    "schedule": "0 8 * * *",
     "successfulJobsHistoryLimit": 3,
     "suspend": false
   }
