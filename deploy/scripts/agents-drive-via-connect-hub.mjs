@@ -32,6 +32,10 @@ const KEY_FILE = process.env.PAPERCLIP_BOARD_KEY_FILE;
 const APPLY = process.argv.includes("--apply");
 const BEGIN = "<!-- BEGIN bionic-org:google-drive-connect-hub -->";
 const END = "<!-- END bionic-org:google-drive-connect-hub -->";
+// Adapters that read a managed AGENTS.md (supportsInstructionsBundle in server/src/adapters/registry.ts). Others
+// (hermes_gateway, process, http, ...) take their instructions elsewhere, e.g. adapterConfig.instructions.
+const BUNDLE_ADAPTERS = new Set(["claude_local", "codex_local", "cursor", "cursor_cloud", "gemini_local", "grok_local",
+  "kimi_local", "opencode_local", "paperclip_runner", "pi_local"]);
 const OLD_BEGIN = "<!-- BEGIN bionic-org:google-drive-artifacts -->";
 const OLD_END = "<!-- END bionic-org:google-drive-artifacts -->";
 // Text that names a retired Google route. Anything left after the rewrite is reported, not guessed at.
@@ -144,6 +148,7 @@ async function main() {
     const agents = (Array.isArray(r.json) ? r.json : r.json.agents).filter((a) => a.status !== "terminated");
     for (const a of agents) {
       const tag = `${co.name} ${a.name} (${a.id.slice(0, 8)})`;
+      if (!BUNDLE_ADAPTERS.has(a.adapterType)) { console.log(`${tag}: ${a.adapterType} has no AGENTS.md bundle; check its own instructions by hand`); continue; }
       const f = await api("GET", `/agents/${a.id}/instructions-bundle/file?path=AGENTS.md`);
       if (f.status === 404) { skipped++; console.log(`${tag}: no AGENTS.md entry file, skipped (needs instructions first)`); continue; }
       if (f.status !== 200) throw new Error(`${tag}: read AGENTS.md -> ${f.status} ${f.text.slice(0, 200)}`);
