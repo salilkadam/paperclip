@@ -3525,6 +3525,31 @@ export function refreshPaperclipWorkspaceEnvForExecution(input: {
   return shapedWorkspaceEnv;
 }
 
+// Server credentials an agent process must not inherit from the Paperclip server's own environment
+// (database URL, auth secrets, provider keys, cloud tokens). An agent can read its environment, so an
+// inherited credential bypasses every connection grant and tool policy. Values the run sets explicitly
+// (adapter config env, grants, PAPERCLIP_* runtime vars) are merged on top and are not affected.
+// This removes accidental inheritance only. It is not an isolation boundary: a process running as the same OS
+// user can still read the server's /proc/<pid>/environ and files in a shared HOME.
+const INHERITED_SECRET_KEY =
+  /(key|token|secret|passw|_pass$|_pwd$|authorization|cookie|credential|private|dsn|kubeconfig|^vault_|^aws_|^gcp_|^azure_|^pg)/i;
+const INHERITED_SECRET_NAMES = new Set(["DATABASE_URL", "DATABASE_URI", "POSTGRES_URL", "REDIS_URL", "MONGODB_URI"]);
+// URLs that carry credentials: user:password@, user@ (DSN-style key), or a secret-looking query parameter.
+const CREDENTIALED_URL = /^[a-z][a-z0-9+.-]*:\/\/([^\s/@]+@|[^\s]*[?&](api[_-]?key|key|token|secret|password|sig)=)/i;
+// Egress settings the agent needs to reach its model gateway, even when they embed proxy credentials.
+const KEEP_INHERITED = /^(https?_proxy|all_proxy|no_proxy)$/i;
+
+export function scrubInheritedServerSecrets(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (KEEP_INHERITED.test(key)) { env[key] = value; continue; }
+    if (INHERITED_SECRET_KEY.test(key) || INHERITED_SECRET_NAMES.has(key.toUpperCase())) continue;
+    if (typeof value === "string" && CREDENTIALED_URL.test(value.trim())) continue;
+    env[key] = value;
+  }
+  return env;
+}
+
 export function sanitizeInheritedPaperclipEnv(
   baseEnv: NodeJS.ProcessEnv,
 ): NodeJS.ProcessEnv {
@@ -4892,14 +4917,17 @@ export async function runChildProcess(
     stdin?: string;
     remoteExecution?: RemoteExecutionSpec | null;
     localProcessSandbox?: LocalProcessSandboxOptions | null;
+    /** Do not inherit server credentials (scrubInheritedServerSecrets); opts.env is still applied in full. */
+    scrubInheritedSecrets?: boolean;
   },
 ): Promise<RunProcessResult> {
   const onLogError =
     opts.onLogError ??
     ((err, id, msg) => console.warn({ err, runId: id }, msg));
   return new Promise<RunProcessResult>((resolve, reject) => {
+    const inherited = sanitizeInheritedPaperclipEnv(process.env);
     const rawMerged: NodeJS.ProcessEnv = {
-      ...sanitizeInheritedPaperclipEnv(process.env),
+      ...(opts.scrubInheritedSecrets ? scrubInheritedServerSecrets(inherited) : inherited),
       ...opts.env,
     };
 

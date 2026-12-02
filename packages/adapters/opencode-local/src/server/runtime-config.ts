@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { asBoolean } from "@paperclipai/adapter-utils/server-utils";
+import type { AdapterRuntimeMcpServer } from "@paperclipai/adapter-utils";
 
 type PreparedOpenCodeRuntimeConfig = {
   env: Record<string, string>;
@@ -196,6 +197,8 @@ export async function prepareOpenCodeRuntimeConfig(input: {
   env: Record<string, string>;
   config: Record<string, unknown>;
   targetIsRemote?: boolean;
+  /** Paperclip-managed MCP servers for this run (tool connections such as Connect Hub). */
+  mcpServers?: AdapterRuntimeMcpServer[];
 }): Promise<PreparedOpenCodeRuntimeConfig> {
   const skipPermissions = asBoolean(input.config.dangerouslySkipPermissions, true);
 
@@ -324,7 +327,15 @@ export async function prepareOpenCodeRuntimeConfig(input: {
     nextConfig.small_model = smallModel;
     notes.push(`Pinned OpenCode small_model to ${smallModel}.`);
   }
-  await fs.writeFile(runtimeConfigPath, `${JSON.stringify(nextConfig, null, 2)}\n`, "utf8");
+  const mcp = buildOpenCodeMcpConfig(input.mcpServers ?? []);
+  if (Object.keys(mcp).length > 0) {
+    // Paperclip's servers replace any same-named entry from the copied user config; others are kept.
+    nextConfig.mcp = { ...(isPlainObject(existingConfig.mcp) ? existingConfig.mcp : {}), ...mcp };
+    notes.push(`Injected ${Object.keys(mcp).length} Paperclip MCP server(s): ${Object.keys(mcp).join(", ")}.`);
+  }
+  // The file carries run-scoped bearer tokens when MCP servers are injected.
+  await fs.writeFile(runtimeConfigPath, `${JSON.stringify(nextConfig, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  await fs.chmod(runtimeConfigPath, 0o600); // writeFile's mode applies only when it creates the file
 
   return {
     env: {
@@ -338,6 +349,33 @@ export async function prepareOpenCodeRuntimeConfig(input: {
       await fs.rm(runtimeConfigHome, { recursive: true, force: true });
     },
   };
+}
+
+// OpenCode's default MCP request timeout is 5 s; connection tools (Drive uploads, mail) routinely take longer.
+const PAPERCLIP_MCP_TIMEOUT_MS = 120_000;
+
+/**
+ * OpenCode `mcp` entries for the run's Paperclip-managed MCP servers (the same servers the Claude and Codex
+ * adapters receive). OpenCode names a tool `<server>_<tool>`, so server names are slugged to [a-z0-9_] and
+ * made unique; OAuth auto-detection is off because the run token is the credential.
+ */
+export function buildOpenCodeMcpConfig(servers: AdapterRuntimeMcpServer[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const server of servers) {
+    if (!server.url || !server.token) continue;
+    const base = server.name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "paperclip";
+    let name = base;
+    for (let n = 2; name in out; n += 1) name = `${base}_${n}`;
+    out[name] = {
+      type: "remote",
+      url: server.url,
+      enabled: true,
+      headers: { Authorization: `Bearer ${server.token}` },
+      oauth: false,
+      timeout: PAPERCLIP_MCP_TIMEOUT_MS,
+    };
+  }
+  return out;
 }
 
 /** Managed credentials must never leave host-only homes in a remote process. */

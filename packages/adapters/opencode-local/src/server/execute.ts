@@ -60,7 +60,7 @@ import {
   parseOpenCodeModelsOutput,
   requireOpenCodeModelId,
 } from "./models.js";
-import { removeMaintainerOnlySkillSymlinks } from "@paperclipai/adapter-utils/server-utils";
+import { removeMaintainerOnlySkillSymlinks, scrubInheritedServerSecrets } from "@paperclipai/adapter-utils/server-utils";
 import { apiKeyBillingType } from "@paperclipai/adapter-utils/api-billing-type";
 import {
   applyOpenCodeAgentDataHome,
@@ -339,12 +339,18 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   if (authToken) {
     env.PAPERCLIP_API_KEY = authToken;
   }
-  const preparedRuntimeConfig = await prepareOpenCodeRuntimeConfig({ env, config });
+  const preparedRuntimeConfig = await prepareOpenCodeRuntimeConfig({
+    env,
+    config,
+    // Local runs only: the gateway URLs are this server's, and the config (with run tokens) would otherwise be
+    // shipped to a remote target's disk.
+    mcpServers: executionTargetIsRemote ? [] : ctx.runtimeMcp?.getServers() ?? [],
+  });
   const localRuntimeConfigHome =
     preparedRuntimeConfig.notes.length > 0 ? preparedRuntimeConfig.env.XDG_CONFIG_HOME : "";
   try {
     const runtimeEnv = Object.fromEntries(
-      Object.entries(ensurePathInEnv({ ...process.env, ...preparedRuntimeConfig.env })).filter(
+      Object.entries(ensurePathInEnv({ ...scrubInheritedServerSecrets(process.env), ...preparedRuntimeConfig.env })).filter(
         (entry): entry is [string, string] => typeof entry[1] === "string",
       ),
     );
@@ -503,7 +509,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         Object.assign(preparedRuntimeConfig.env, paperclipBridge.env);
         loggedEnv = buildInvocationEnvForLogs(preparedRuntimeConfig.env, {
           runtimeEnv: Object.fromEntries(
-            Object.entries(ensurePathInEnv({ ...process.env, ...preparedRuntimeConfig.env })).filter(
+            Object.entries(ensurePathInEnv({ ...scrubInheritedServerSecrets(process.env), ...preparedRuntimeConfig.env })).filter(
               (entry): entry is [string, string] => typeof entry[1] === "string",
             ),
           ),
@@ -684,6 +690,8 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           && runtimeExecutionTarget.providerKey === "daytona" ? { useSession: true } : {}),
         cwd,
         env: preparedRuntimeConfig.env,
+        // The agent can read its environment: never hand it the server's own credentials.
+        scrubInheritedSecrets: true,
         stdin: prompt,
         timeoutSec,
         graceSec,

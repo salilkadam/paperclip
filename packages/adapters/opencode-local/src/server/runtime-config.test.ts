@@ -487,3 +487,38 @@ describe("prepareOpenCodeRuntimeConfig", () => {
     });
   });
 });
+
+describe("Paperclip MCP servers in the OpenCode runtime config", () => {
+  it("injects each server as a remote MCP entry with its run token, keeping user servers", async () => {
+    const configHome = await makeConfigHome({ mcp: { mine: { type: "local", command: ["x"] } } });
+    const prepared = await prepareOpenCodeRuntimeConfig({
+      env: { XDG_CONFIG_HOME: configHome },
+      config: {},
+      mcpServers: [
+        { name: "Paperclip tools", url: "http://127.0.0.1:3100/mcp/gateways/abc", token: "run-token", connectionId: "c1" },
+        { name: "Paperclip tools", url: "http://127.0.0.1:3100/mcp/gateways/def", token: "run-token-2", connectionId: "c2" },
+      ],
+    });
+    cleanupPaths.add(prepared.env.XDG_CONFIG_HOME);
+    const file = path.join(prepared.env.XDG_CONFIG_HOME, "opencode", "opencode.json");
+    const config = JSON.parse(await fs.readFile(file, "utf8"));
+    expect(config.mcp.mine).toEqual({ type: "local", command: ["x"] });
+    expect(config.mcp.paperclip_tools).toEqual({
+      type: "remote", url: "http://127.0.0.1:3100/mcp/gateways/abc", enabled: true,
+      headers: { Authorization: "Bearer run-token" }, oauth: false, timeout: 120000,
+    });
+    expect(config.mcp.paperclip_tools_2.url).toBe("http://127.0.0.1:3100/mcp/gateways/def");
+    expect((await fs.stat(file)).mode & 0o077).toBe(0);
+    expect(prepared.notes.join(" ")).toContain("Injected 2 Paperclip MCP server(s)");
+    await prepared.cleanup();
+  });
+
+  it("writes no mcp block when the run has no servers", async () => {
+    const configHome = await makeConfigHome({});
+    const prepared = await prepareOpenCodeRuntimeConfig({ env: { XDG_CONFIG_HOME: configHome }, config: {}, mcpServers: [] });
+    cleanupPaths.add(prepared.env.XDG_CONFIG_HOME);
+    const config = JSON.parse(await fs.readFile(path.join(prepared.env.XDG_CONFIG_HOME, "opencode", "opencode.json"), "utf8"));
+    expect(config.mcp).toBeUndefined();
+    await prepared.cleanup();
+  });
+});
