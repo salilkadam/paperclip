@@ -83,7 +83,7 @@ STACKEX_WRITE_RE='^\s*[sS][tT][aA][cC][kK]_[eE][xX][cC][hH][aA][nN][gG][eE]_(?![
 LINKEDIN_DELETE_RE='^\s*[lL][iI][nN][kK][eE][dD][iI][nN]_[dD][eE][lL][eE][tT][eE]_'
 LINKEDIN_WRITE_RE='^\s*[lL][iI][nN][kK][eE][dD][iI][nN]_(?![gG][eE][tT]_)(?![lL][iI][sS][tT]_)(?![wW][hH][oO]_)(?![sS][eE][aA][rR][cC][hH]_)'
 # Google: everything, reads included, goes through Connect Hub instead (one pattern each: no '|').
-GMAIL_RE='^\s*[gG][mM][aA][iI][lL]_'
+GMAIL_RE='^\s*[gG][mM][aA][iIıİ][lL]_'  # dotless/dotted i too: toUpperCase() maps both to I
 GOOGLE_RE='^\s*[gG][oO][oO][gG][lL][eE]'
 # every tool the connection's catalog may hold; anything else fails the run until reviewed
 KNOWN_TOOLS='["COMPOSIO_SEARCH_TOOLS","COMPOSIO_GET_TOOL_SCHEMAS","COMPOSIO_MULTI_EXECUTE_TOOL","COMPOSIO_MANAGE_CONNECTIONS",
@@ -196,12 +196,16 @@ for cid in $(jq -r '.[].id' <<<"$companies"); do
       (.catalog | if type == "array" then . else (.tools // .entries // []) end)
       | [.[] | select((.status // "active") == "active") | (.name // .toolName) | select(. as $n | $k | index($n) | not)]')"
     [[ "$unknown" == "[]" ]] || die "$cname: Composio catalog has tools these rules do not cover: $unknown (review them, then add to KNOWN_TOOLS)"
-    # An allow can pre-empt these blocks only if its selectors can match this connection's tools:
-    # same (or no) connection, and no tool list that leaves out every Composio tool.
-    allows="$(jq -c --arg conn "$conn" --argjson k "$KNOWN_TOOLS" '[.[] | select(.policyType == "allow" and .enabled
-      and ((.selectors.connectionId // null) == null or .selectors.connectionId == $conn)
-      and ((.selectors.connectionIds // null) == null or (.selectors.connectionIds | index($conn)))
-      and ((.selectors.toolNames // null) == null or ([.selectors.toolNames[] | select(. as $n | $k | index($n))] | length > 0))) | .name]' <<<"$existing")"
+    # An allow can pre-empt these blocks only if its selectors can match this connection's tools. Mirror the
+    # matcher (tool-access-policy.ts listValues): a string is a one-item list, and an empty list or one with
+    # no usable string means "no constraint", i.e. it matches everything.
+    allows="$(jq -c --arg conn "$conn" --argjson k "$KNOWN_TOOLS" '
+      def vals(x): (if x == null then [] elif (x|type) == "string" then [x] elif (x|type) == "array" then x else [] end)
+        | map(select(type == "string" and (gsub("\\s"; "") | length) > 0) | gsub("^\\s+|\\s+$"; ""));
+      [.[] | select(.policyType == "allow" and .enabled
+      and ((vals(.selectors.connectionId) | length) == 0 or (vals(.selectors.connectionId) | index($conn)))
+      and ((vals(.selectors.connectionIds) | length) == 0 or (vals(.selectors.connectionIds) | index($conn)))
+      and ((vals(.selectors.toolNames) | length) == 0 or ([vals(.selectors.toolNames)[] | select(. as $n | $k | index($n))] | length > 0))) | .name]' <<<"$existing")"
     [[ "$allows" == "[]" ]] || die "$cname: enabled allow policies could pre-empt the Composio blocks: $allows"
     desired_policies "$conn" | jq -c '.[]' | while read -r want; do
       name="$(jq -r .name <<<"$want")"
@@ -244,6 +248,8 @@ for cid in $(jq -r '.[].id' <<<"$companies"); do
         "$(t '[{"tool_slug":"GOOGLEDRIVE_FIND_FILE","arguments":{"query":"governance probe"}}]')" off deny_policy_block
       probe "$cid" "$conn" "$agent" "Gmail send in tool 4, lower case" COMPOSIO_MULTI_EXECUTE_TOOL \
         "$(t '[{"tool_slug":"REDDIT_SEARCH_ACROSS_SUBREDDITS","arguments":{"search_query":"x"}},{"tool_slug":"REDDIT_SEARCH_ACROSS_SUBREDDITS","arguments":{"search_query":"y"}},{"tool_slug":"REDDIT_SEARCH_ACROSS_SUBREDDITS","arguments":{"search_query":"z"}},{"tool_slug":"gmail_send_email","arguments":{"recipient_email":"probe@example.invalid","body":"probe"}}]')" off deny_policy_block
+      probe "$cid" "$conn" "$agent" "Gmail spelled with a dotless i" COMPOSIO_MULTI_EXECUTE_TOOL \
+        "$(t '[{"tool_slug":"gmaıl_send_email","arguments":{"recipient_email":"probe@example.invalid","body":"probe"}}]')" off deny_policy_block
       probe "$cid" "$conn" "$agent" "read-only Reddit search" COMPOSIO_MULTI_EXECUTE_TOOL \
         "$(t '[{"tool_slug":"REDDIT_SEARCH_ACROSS_SUBREDDITS","arguments":{"search_query":"subreddit:kubernetes","time_filter":"day","limit":1}}]')" allowed
     fi
