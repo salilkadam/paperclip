@@ -18,8 +18,9 @@
  * uses its own AI Team space in the Bionic Google account's Drive (owner's choice 2026-12-02). Agents without a role
  * folder save to their company's "_shared" folder.
  *
- * Exit: 0 all agents carry exactly the new section and no old Google route; 1 error; 3 applied, but some text
- * still names an old route (printed) and needs a person to edit it.
+ * Exit: 0 every agent's AGENTS.md carries the new section and names no old Google route; 1 error (an --apply run
+ * stops at the first failed agent; agents before it stay updated, re-run to finish); 3 done, but some text still
+ * names an old route, or some agent has no AGENTS.md (both printed). Only AGENTS.md is checked, not other bundle files.
  *
  * Usage: PAPERCLIP_BOARD_KEY_FILE=~/.paperclip-board-key node deploy/scripts/agents-drive-via-connect-hub.mjs [--apply]
  *        (without --apply it prints what would change and writes nothing). The key never appears on argv.
@@ -34,7 +35,7 @@ const END = "<!-- END bionic-org:google-drive-connect-hub -->";
 const OLD_BEGIN = "<!-- BEGIN bionic-org:google-drive-artifacts -->";
 const OLD_END = "<!-- END bionic-org:google-drive-artifacts -->";
 // Text that names a retired Google route. Anything left after the rewrite is reported, not guessed at.
-const OLD_ROUTE = /\bgw_[a-z_]+|Loc-Google|tenant_id:\s*"base"|salil-bionicaisolutions|GOOGLEDRIVE_|GMAIL_[A-Z]/;
+const OLD_ROUTE = /\bgw_[a-z_]+|Loc-Google|gworkspace|Google Workspace MCP|tenant_id:\s*"base"|salil-bionicaisolutions|GOOGLEDRIVE_|GMAIL_[A-Z]|googleapis\.com|google-drive-artifacts|Google Drive artifact publication/;
 
 const COMPANIES = {
   "62d63984-df6c-49be-981c-1273f68a451c": {
@@ -110,8 +111,10 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const BLOCK_RE = new RegExp(`\\n*(?:${esc(OLD_BEGIN)}[\\s\\S]*?${esc(OLD_END)}|${esc(BEGIN)}[\\s\\S]*?${esc(END)})`, "g");
 
 export function rewrite(content, block) {
-  // The unmarked legacy section runs to the next level-2 heading, a marker, or the end.
-  let next = content.replace(/\n*## Google Drive artifact publication \(mandatory\)[\s\S]*?(?=\n## |\n<!-- BEGIN |$)/g, "");
+  // The unmarked legacy section (written by fix-agent-drive-access.mjs as heading + one paragraph + bullets) runs to the
+  // next heading of level 1-3, an HTML comment, a code fence, or the end. Anything it does not cover is left and,
+  // if it names an old route, reported by OLD_ROUTE.
+  let next = content.replace(/\n*## Google Drive artifact publication \(mandatory\)[\s\S]*?(?=\n#{1,3} |\n\s*<!--|\n\s*```|(?![\s\S]))/g, "");
   // The first old or new block is replaced in place; any further copies are dropped.
   let placed = false;
   next = next.replace(BLOCK_RE, () => (placed ? "" : ((placed = true), "\n\n" + block)));
@@ -134,6 +137,7 @@ async function api(method, path, body) {
 async function main() {
   if (!KEY_FILE || !fs.existsSync(KEY_FILE)) throw new Error("set PAPERCLIP_BOARD_KEY_FILE to a 0600 file holding a board key");
   let residual = 0;
+  let skipped = 0;
   for (const [cid, co] of Object.entries(COMPANIES)) {
     const r = await api("GET", `/companies/${cid}/agents`);
     if (r.status !== 200) throw new Error(`${co.name}: list agents -> ${r.status} ${r.text.slice(0, 200)}`);
@@ -141,7 +145,7 @@ async function main() {
     for (const a of agents) {
       const tag = `${co.name} ${a.name} (${a.id.slice(0, 8)})`;
       const f = await api("GET", `/agents/${a.id}/instructions-bundle/file?path=AGENTS.md`);
-      if (f.status === 404) { console.log(`${tag}: no AGENTS.md entry file, skipped (needs instructions first)`); continue; }
+      if (f.status === 404) { skipped++; console.log(`${tag}: no AGENTS.md entry file, skipped (needs instructions first)`); continue; }
       if (f.status !== 200) throw new Error(`${tag}: read AGENTS.md -> ${f.status} ${f.text.slice(0, 200)}`);
       const content = f.json.content ?? "";
       const block = section(co, a.name);
@@ -151,6 +155,9 @@ async function main() {
         console.log(`${tag}: unchanged`);
       } else if (!APPLY) {
         console.log(`${tag}: would update (${content.length} -> ${next.length} chars)`);
+        // Show every line that would disappear outside the old Drive blocks, so a person can check nothing else goes.
+        const kept = new Set(next.split("\n"));
+        for (const l of content.replace(BLOCK_RE, "").split("\n")) if (l.trim() && !kept.has(l)) console.log(`${tag}:   - ${l}`);
       } else {
         const u = await api("PUT", `/agents/${a.id}/instructions-bundle/file`, { path: "AGENTS.md", content: next, baseHash: f.json.contentHash });
         if (u.status !== 200) throw new Error(`${tag}: write AGENTS.md -> ${u.status} ${u.text.slice(0, 200)}`);
@@ -161,7 +168,9 @@ async function main() {
       for (const l of left) { residual++; console.log(`${tag}: STILL NAMES AN OLD ROUTE: ${l.trim().slice(0, 200)}`); }
     }
   }
-  if (residual) { console.log(`${residual} line(s) still name an old Google route; edit them by hand`); process.exit(3); }
+  if (residual) console.log(`${residual} line(s) still name an old Google route; edit them by hand`);
+  if (skipped) console.log(`${skipped} agent(s) have no AGENTS.md and got no Drive section`);
+  if (residual || skipped) process.exit(3);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

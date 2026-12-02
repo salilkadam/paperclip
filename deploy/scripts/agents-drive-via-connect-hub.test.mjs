@@ -56,3 +56,11 @@ test("an agent without a role folder is sent to _shared with a name prefix", () 
   assert.ok(s.includes('`parent_folder_id` ("SHARED")'));
   assert.ok(!/gw_create|tenant_id/.test(s.replace("Never use `gw_*` tools", "")));
 });
+
+test("the legacy section stops at a level-1/3 heading, a comment or a code fence", () => {
+  for (const tail of ["# Top\nkeep", "### Sub\nkeep", "<!-- note -->\nkeep", "```\n## x\n```\nkeep"]) {
+    const out = rewrite(`A\n\n${LEGACY}\n${tail}\n`, block);
+    assert.ok(out.includes(tail), tail);
+    assert.ok(!out.replace(block, "").includes("gw_create_file"), tail);
+  }
+});

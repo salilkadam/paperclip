@@ -247,7 +247,9 @@ while read -r cid; do
   # setup-connecthub-governance.sh (evaluated first) narrows it to Google Drive, so it must exist and cover every C-level agent.
   jq -e --arg n "$HUB_DRIVE_ONLY_POLICY" --arg c "$ws" --argjson a "$clevel" '(if type=="array" then . else .policies end)
       | any(.[]; .enabled and .name == $n and .policyType == "block" and .selectors.connectionId == $c
-            and (.priority < 10) and ((.selectors.agentIds // []) as $have | all($a[]; . as $x | $have | index($x))))' \
+            and (.priority | type == "number" and . < 10) and ((.selectors.toolNames // []) | index("hub_execute"))
+            and (.conditions.arguments.fieldMatches.tool | type == "string")
+            and ((.selectors.agentIds // []) as $have | all($a[]; . as $x | $have | index($x))))' \
       <<<"$(api GET "/companies/$cid/tools/policies")" >/dev/null \
     || { pending "$cname: '$HUB_DRIVE_ONLY_POLICY' is missing or does not cover every C-level agent; run setup-connecthub-governance.sh first. Nothing was changed for this company"; continue; }
   catalog="$(api GET "/tool-connections/$ws/catalog")"
