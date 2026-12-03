@@ -7639,6 +7639,59 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     );
   });
 
+  it.each(["in_progress", "blocked"] as const)("does not throw when the parent (%s) already blocks its healthy child", async (parentStatus) => {
+    // Production 2026-12-03: the parent blocked its own child; reconcile tried
+    // to make the parent blocked by that child, assertNoBlockingCycles threw,
+    // and the server failed to start on every restart.
+    const { companyId, agentId, issueId } = await seedStrandedIssueFixture({
+      status: "in_progress",
+      runStatus: "cancelled",
+      retryReason: "issue_continuation_needed",
+      runErrorCode: "issue_continuation_waiting_on_review",
+    });
+    const childId = randomUUID();
+    await db.insert(issues).values({
+      id: childId,
+      companyId,
+      parentId: issueId,
+      title: "Child blocked by its parent",
+      status: "blocked",
+      assigneeAgentId: agentId,
+    });
+    await db.insert(issueRelations).values({ companyId, issueId, relatedIssueId: childId, type: "blocks" });
+    const action = await db
+      .insert(issueRecoveryActions)
+      .values({
+        companyId,
+        sourceIssueId: issueId,
+        kind: "deliberate_wait_without_target",
+        status: "active",
+        ownerType: "agent",
+        ownerAgentId: agentId,
+        previousOwnerAgentId: agentId,
+        returnOwnerAgentId: agentId,
+        cause: "deliberate_wait_without_target",
+        fingerprint: `cycle-fixture:${issueId}`,
+        evidence: {},
+        nextAction: "Record a durable disposition.",
+        wakePolicy: { type: "bounded_owner_disposition_repair", attempt: 1, maxAttempts: 2 },
+        attemptCount: 1,
+        maxAttempts: 2,
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+
+    if (parentStatus === "blocked") {
+      await db.update(issues).set({ status: "blocked" }).where(eq(issues.id, issueId));
+    }
+
+    await expect(heartbeatService(db).reconcileStrandedAssignedIssues()).resolves.toBeTruthy();
+
+    expect(action.id).toBeTruthy();
+    const relations = await db.select().from(issueRelations).where(eq(issueRelations.relatedIssueId, issueId));
+    expect(relations).toEqual([]);
+  }, 90_000);
+
   it("folds a persisted disposition-repair action when a current typed wait appears", async () => {
     const { companyId, issueId } = await seedStrandedIssueFixture({
       status: "in_progress",
