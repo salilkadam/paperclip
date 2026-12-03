@@ -83,12 +83,6 @@ import {
 import { visibleIssueCondition } from "../issue-visibility.js";
 import { forbidden, notFound } from "../../errors.js";
 import { logger } from "../../middleware/logger.js";
-
-function isBlockingCycleError(err: unknown): boolean {
-  return Boolean(err) && typeof err === "object"
-    && (err as { status?: unknown }).status === 422
-    && (err as { message?: unknown }).message === "Blocking relations cannot contain cycles";
-}
 import {
   isPidAlive,
   isProcessGroupAlive,
@@ -927,6 +921,14 @@ function isRepeatedProductiveContinuationRecovery(
       "issue.productive_terminal_continuation_recovery" &&
     isProductiveContinuationRun(latestRun)
   );
+}
+
+// issues.ts assertNoBlockingCycles refuses a blocker set that would form a
+// cycle with this status and message.
+function isBlockingCycleError(err: unknown): boolean {
+  return Boolean(err) && typeof err === "object"
+    && (err as { status?: unknown }).status === 422
+    && (err as { message?: unknown }).message === "Blocking relations cannot contain cycles";
 }
 
 export function recoveryService(
@@ -3495,6 +3497,7 @@ export function recoveryService(
       escalated: 0,
       resolved: 0,
       skipped: 0,
+      failed: 0,
       issueIds: [] as string[],
     };
     for (const { action, issue } of rows) {
@@ -3559,15 +3562,32 @@ export function recoveryService(
               issue.companyId,
               issue.id,
             );
-            await issuesSvc.update(issue.id, {
-              status: "blocked",
-              blockedByIssueIds: [
-                ...new Set([
-                  ...blockerIds,
-                  ...healthyChildren.map((child) => child.id),
-                ]),
-              ],
-            });
+            // A child this issue already blocks cannot also block it.
+            const blockedByThisIssue = new Set(
+              (await db
+                .select({ id: issueRelations.relatedIssueId })
+                .from(issueRelations)
+                .where(and(
+                  eq(issueRelations.companyId, issue.companyId),
+                  eq(issueRelations.issueId, issue.id),
+                  eq(issueRelations.type, "blocks"),
+                ))).map((row) => row.id),
+            );
+            const childBlockers = healthyChildren
+              .map((child) => child.id)
+              .filter((id) => !blockedByThisIssue.has(id));
+            if (childBlockers.length > 0) {
+              try {
+                await issuesSvc.update(issue.id, {
+                  status: "blocked",
+                  blockedByIssueIds: [...new Set([...blockerIds, ...childBlockers])],
+                });
+              } catch (err) {
+                // An indirect cycle: leave the issue's blockers unchanged.
+                if (!isBlockingCycleError(err)) throw err;
+                logger.warn({ issueId: issue.id, childBlockers }, "recovery skipped a blocker update that would create a cycle");
+              }
+            }
           }
           const resolved = await recoveryActionsSvc.resolveActiveForIssue({
             companyId: action.companyId,
@@ -3632,7 +3652,7 @@ export function recoveryService(
       } catch (err) {
         // One unreconcilable action (e.g. a blocking cycle between a parent and
         // its child) must not abort startup for the whole server.
-        result.skipped += 1;
+        result.failed += 1;
         logger.error({ err, recoveryActionId: action.id, issueId: issue.id }, "recovery action reconcile failed; skipped");
       }
     }
@@ -4539,6 +4559,7 @@ export function recoveryService(
       operatorCancelExempted: 0,
       onboardingFirstTaskExempted: 0,
       skipped: 0,
+      recoveryActionsFailed: 0,
       issueIds: [] as string[],
     };
 
@@ -5733,6 +5754,7 @@ export function recoveryService(
     result.continuationRequeued += activeRecovery.requeued;
     result.escalated += activeRecovery.escalated;
     result.skipped += activeRecovery.skipped;
+    result.recoveryActionsFailed += activeRecovery.failed;
     result.issueIds.push(...activeRecovery.issueIds);
     result.issueIds = [...new Set(result.issueIds)];
 

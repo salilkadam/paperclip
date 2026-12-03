@@ -7685,11 +7685,21 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       await db.update(issues).set({ status: "blocked" }).where(eq(issues.id, issueId));
     }
 
-    await expect(heartbeatService(db).reconcileStrandedAssignedIssues()).resolves.toBeTruthy();
+    const first = await heartbeatService(db).reconcileStrandedAssignedIssues();
+    expect(first.recoveryActionsFailed).toBe(0);
+    // A second sweep must also succeed (the startup sweep repeats every tick).
+    const second = await heartbeatService(db).reconcileStrandedAssignedIssues();
+    expect(second.recoveryActionsFailed).toBe(0);
 
-    expect(action.id).toBeTruthy();
-    const relations = await db.select().from(issueRelations).where(eq(issueRelations.relatedIssueId, issueId));
-    expect(relations).toEqual([]);
+    // The child never becomes a blocker of its own blocker, and the original
+    // parent -> child relation is untouched.
+    const blockersOfParent = await db.select().from(issueRelations).where(eq(issueRelations.relatedIssueId, issueId));
+    expect(blockersOfParent).toEqual([]);
+    const parentBlocksChild = await db.select().from(issueRelations).where(eq(issueRelations.issueId, issueId));
+    expect(parentBlocksChild.map((row) => [row.relatedIssueId, row.type])).toEqual([[childId, "blocks"]]);
+    // The recovery action no longer sits active forever.
+    const after = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id)).then((rows) => rows[0]!);
+    expect(after.status).not.toBe("active");
   }, 90_000);
 
   it("folds a persisted disposition-repair action when a current typed wait appears", async () => {
