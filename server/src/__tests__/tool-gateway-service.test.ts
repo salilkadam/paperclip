@@ -235,6 +235,37 @@ describeEmbeddedPostgres("tool gateway service", () => {
     await tempDb?.cleanup();
   });
 
+  it("hides and refuses the MCP test fixtures when fixtures are disabled (production default)", async () => {
+    const { company, agent, run } = await createRunFixture(db);
+    // Production agents reach the fixtures through broad grants (seen in a live
+    // tool list); mirror that so the filter, not missing access, hides them.
+    await db.insert(toolPolicies).values(readPolicyRow(company, "Allow reads"));
+    const gateway = createTestToolGatewayService(db);
+    const session = await gateway.createSession(runSessionInput(company, agent, run));
+    const fixtureNames = (tools: Array<{ name: string }>) =>
+      tools.map((tool) => tool.name).filter((name) => /^mcp-(remote|stdio)-fixture:/.test(name));
+    vi.stubEnv("PAPERCLIP_TOOL_GATEWAY_FIXTURES", "true");
+    try {
+      expect(fixtureNames(await gateway.listToolsForSession(session.token)).length).toBeGreaterThan(0);
+      vi.stubEnv("PAPERCLIP_TOOL_GATEWAY_FIXTURES", "");
+      vi.stubEnv("NODE_ENV", "production");
+      const productionTools = await gateway.listToolsForSession(session.token);
+      expect(fixtureNames(productionTools)).toEqual([]);
+      // Only the fixtures go: the real built-in tools stay.
+      expect(productionTools.some((tool) => tool.name.startsWith("paperclip-self:") || tool.pluginId === "paperclip-self")).toBe(true);
+      await expect(gateway.executeTool({
+        sessionToken: session.token,
+        tool: "mcp-remote-fixture:echo",
+        parameters: { message: "hi" },
+      })).rejects.toMatchObject({ status: 404 });
+      // The explicit override still wins in production.
+      vi.stubEnv("PAPERCLIP_TOOL_GATEWAY_FIXTURES", "true");
+      expect(fixtureNames(await gateway.listToolsForSession(session.token)).length).toBeGreaterThan(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 120_000);
+
   it("gates write tools with an action request and executes only stored reviewed arguments once", async () => {
     const { company, agent, run } = await createRunFixture(db);
     await db.insert(toolPolicies).values(reviewNotePolicyRow(company));
