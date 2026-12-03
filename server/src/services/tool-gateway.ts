@@ -1080,6 +1080,19 @@ function buildHumanizedActionPreview(input: {
   return [trustLine, ...fieldLines].join(" · ");
 }
 
+// Test fixtures (echo/add/update_note over fake MCP transports). They are not
+// real integrations, so production agents must not see or call them.
+// PAPERCLIP_TOOL_GATEWAY_FIXTURES=true|false overrides; otherwise they exist
+// everywhere except NODE_ENV=production.
+const GATEWAY_FIXTURE_PLUGIN_IDS = new Set(["mcp-remote-fixture", "mcp-stdio-fixture"]);
+
+export function gatewayFixtureToolsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const override = env.PAPERCLIP_TOOL_GATEWAY_FIXTURES?.trim().toLowerCase();
+  if (override === "true" || override === "1") return true;
+  if (override === "false" || override === "0") return false;
+  return env.NODE_ENV !== "production";
+}
+
 const BUILTIN_TOOLS: ToolGatewayDescriptor[] = [
   {
     name: "mcp-remote-fixture:echo",
@@ -1437,7 +1450,10 @@ export function createToolGatewayService(
   }
 
   function allTools(): ToolGatewayDescriptor[] {
-    return [...BUILTIN_TOOLS, ...pluginTools()];
+    const builtins = gatewayFixtureToolsEnabled()
+      ? BUILTIN_TOOLS
+      : BUILTIN_TOOLS.filter((tool) => !GATEWAY_FIXTURE_PLUGIN_IDS.has(tool.pluginId ?? ""));
+    return [...builtins, ...pluginTools()];
   }
 
   function connectedMcpConnectionFilter(companyId: string) {
