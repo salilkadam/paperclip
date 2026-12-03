@@ -2593,6 +2593,24 @@ describeEmbeddedPostgres("tool access service", () => {
     expect(reconnected.connection.agentInstructions).toEqual(settings);
   });
 
+  it("keeps on-demand tool loading when a gallery app is reconnected", async () => {
+    const company = await createCompany(db);
+    const service = createTestToolAccessService(db);
+    const actor = { actorType: "user" as const, actorId: "board" };
+    const input = { galleryKey: "google-chat", connectionMethodKey: "customer-read-oauth", grantKind: "user" as const, oauthClient: { clientId: "ondemand-client", clientSecret: "ondemand-secret" } };
+    const initial = await service.connectGalleryApp(company.id, input, actor);
+    const current = await service.getConnection(initial.connectionId);
+    await db.update(toolConnections).set({
+      status: "active",
+      enabled: true,
+      config: { ...current.config, onDemandTools: { enabled: true } },
+    }).where(eq(toolConnections.id, initial.connectionId));
+
+    const reconnected = await service.connectGalleryApp(company.id, { ...input, reconnectConnectionId: initial.connectionId }, actor);
+    expect(reconnected.connectionId).toBe(initial.connectionId);
+    expect((await service.getConnection(initial.connectionId)).config.onDemandTools).toEqual({ enabled: true });
+  }, 120_000);
+
   it.each(["user", "organization"] as const)("preserves the %s Workspace request when account-page reconnect omits a selection", async (kind) => {
     const company = await createCompany(db);
     const service = createTestToolAccessService(db);
@@ -3491,6 +3509,38 @@ describeEmbeddedPostgres("tool access service", () => {
       await expect(db.select().from(toolConnections)).resolves.toHaveLength(0);
     },
   );
+
+  it("keeps on-demand tool loading through updates that do not mention it, and lets an explicit null turn it off", async () => {
+    const company = await createCompany(db);
+    const service = createTestToolAccessService(db, {
+      deploymentMode: "authenticated",
+      deploymentExposure: "public",
+    });
+    const connection = await service.createConnection(company.id, {
+      name: "On-demand connection",
+      transport: "mcp_remote",
+      config: { url: "https://93.184.216.34/mcp", onDemandTools: { enabled: true } },
+      enabled: true,
+      status: "active",
+    });
+
+    // A client that edits another field and sends a config without the flag.
+    await service.updateConnection(connection.id, { config: { url: "https://93.184.216.34/mcp", note: "edited" } });
+    await expect(service.getConnection(connection.id)).resolves.toMatchObject({
+      config: { note: "edited", onDemandTools: { enabled: true } },
+    });
+
+    // A client that sends only transportConfig (which also replaces config).
+    await service.updateConnection(connection.id, { transportConfig: { url: "https://93.184.216.34/mcp" } });
+    await expect(service.getConnection(connection.id)).resolves.toMatchObject({
+      config: { onDemandTools: { enabled: true } },
+    });
+
+    // An explicit value wins, including turning it off.
+    await service.updateConnection(connection.id, { config: { url: "https://93.184.216.34/mcp", onDemandTools: null } });
+    const off = await service.getConnection(connection.id);
+    expect(off.config.onDemandTools ?? null).toBeNull();
+  }, 120_000);
 
   it("rejects a link-local token broker when a remote connection is updated", async () => {
     const company = await createCompany(db);

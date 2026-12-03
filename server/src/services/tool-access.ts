@@ -726,6 +726,25 @@ async function gitHubReadGrantAccess(db: Db, companyId: string, connectionId: st
   return { connection, allowed, legacyShared };
 }
 
+// The connection update replaces the whole config. On-demand tool loading
+// (config.onDemandTools, or the older loadToolsOnDemand) is an operator setting
+// that clients editing other fields do not know about, so an update that does
+// not mention it keeps the existing value. Send onDemandTools: null (or false)
+// to turn it off.
+const ON_DEMAND_TOOLS_KEYS = ["onDemandTools", "loadToolsOnDemand"] as const;
+
+export function preserveOnDemandToolsSetting<T extends Record<string, unknown>>(
+  existingConfig: Record<string, unknown> | null | undefined,
+  nextConfig: T,
+): T {
+  if (!existingConfig || ON_DEMAND_TOOLS_KEYS.some((key) => key in nextConfig)) return nextConfig;
+  const carried: Record<string, unknown> = {};
+  for (const key of ON_DEMAND_TOOLS_KEYS) {
+    if (existingConfig[key] !== undefined) carried[key] = existingConfig[key];
+  }
+  return Object.keys(carried).length > 0 ? { ...nextConfig, ...carried } : nextConfig;
+}
+
 export function toolAccessService(
   db: Db,
   options: ToolAccessServiceOptions = {},
@@ -2114,6 +2133,8 @@ export function toolAccessService(
             : {}),
         }
       : { ...baseConfig, quarantineNewEntries: false, unverifiedServer: true };
+    // Re-setup rebuilds the config; keep the operator's on-demand tool loading.
+    config = preserveOnDemandToolsSetting(asRecord(retainedConnection?.config), config);
     if (method && isPaperclipCloudConnectorStrategy(method.oauthStrategy)) {
       const connectorProfile = method.connectorProfile;
       const profile = managedConnectorProfile(connectorProfile);
@@ -4672,8 +4693,11 @@ export function toolAccessService(
     ): Promise<ToolConnection> => {
       const existing = await getConnectionRow(connectionId);
       if (existing.connectionPurpose === "ai" && (input.config || input.transportConfig || input.credentialRefs || input.credentialSecretRefs || (input.credentialPolicy && input.credentialPolicy !== existing.credentialPolicy))) throw badRequest("Use AI account reconnect to change credentials. Provider, sign-in method, and ownership cannot be changed.");
-      const config = normalizeGoogleSheetsConnectionConfig(
-        input.config ?? input.transportConfig ?? existing.config,
+      const config = preserveOnDemandToolsSetting(
+        existing.config,
+        normalizeGoogleSheetsConnectionConfig(
+          input.config ?? input.transportConfig ?? existing.config,
+        ),
       );
       if (input.config?.methodConfig !== undefined && typeof config.sourceTemplateKey === "string") {
         const app = getConnectableAppDefinition(config.sourceTemplateKey);
