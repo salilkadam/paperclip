@@ -21,6 +21,7 @@ vi.mock("@paperclipai/adapter-utils/execution-target", async (importOriginal) =>
   runAdapterExecutionTargetProcess: mocks.process,
 }));
 import { execute } from "./execute.js";
+import { loopRound, toolUse } from "./context-overflow.fixtures.js";
 
 const rawOutput = "private-output-canary";
 const rawError = "<html>504 Gateway Time-out private-provider-token-canary</html>";
@@ -129,17 +130,18 @@ describe("OpenCode timeout reporting", () => {
     expect(mocks.process).toHaveBeenCalledTimes(1);
   });
 
-  // Production shape: step_start, text, ContextOverflowError, repeated forever.
-  const loopScript = (rounds: number, thenFinish: boolean) => `#!/usr/bin/env node
-const out = (o) => process.stdout.write(JSON.stringify({ sessionID: "ses_fixture", ...o }) + "\\n");
+  // Production loop shape (see context-overflow.fixtures.ts), written by a real
+  // child process: each round is step_start, text, step_finish (compaction),
+  // synthetic continue text, ContextOverflowError.
+  const loopScript = (rounds: number, recoverWithTool: boolean) => `#!/usr/bin/env node
+const round = ${JSON.stringify(loopRound())};
+const tool = ${JSON.stringify(toolUse())};
 let n = 0;
 const tick = () => {
   if (${rounds} > 0 && n >= ${rounds}) {
-    ${thenFinish ? 'out({ type: "step_finish", part: {} }); out({ type: "text", part: { text: "done" } }); process.exit(0);' : ""}
+    ${recoverWithTool ? 'process.stdout.write(tool); process.stdout.write(JSON.stringify({ type: "text", sessionID: "ses_fixture", part: { type: "text", text: "done" } }) + "\\n"); process.exit(0);' : ""}
   }
-  out({ type: "step_start", part: {} });
-  out({ type: "text", part: { text: "summary" } });
-  out({ type: "error", error: { name: "ContextOverflowError", data: { message: "maximum context length is 204800 tokens" } } });
+  process.stdout.write(round);
   n++;
 };
 setInterval(tick, 20);
@@ -164,11 +166,11 @@ setInterval(tick, 20);
     expect(logs.join("")).toContain("stopping the run");
   }, 30_000);
 
-  it("leaves a run alone when OpenCode recovers from a few overflows", async () => {
+  it("leaves a run alone when OpenCode recovers with a tool call after 4 overflows", async () => {
     const actual = await vi.importActual<typeof import("@paperclipai/adapter-utils/execution-target")>("@paperclipai/adapter-utils/execution-target");
     mocks.process.mockImplementation(actual.runAdapterExecutionTargetProcess);
     const command = path.join(dir, "fixture-opencode-recovers");
-    await fs.writeFile(command, loopScript(3, true), { mode: 0o755 });
+    await fs.writeFile(command, loopScript(4, true), { mode: 0o755 });
     const ctx = context(30, false);
     ctx.config.command = command;
     const result = await execute(ctx);

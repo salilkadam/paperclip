@@ -1,17 +1,28 @@
 /**
- * OpenCode answers a context-window overflow by compacting and retrying the
- * same step. When compaction cannot shrink the prompt enough, it retries
- * forever: one production run logged 777 ContextOverflowError records over
- * five hours and never ended. This detector counts overflow errors since the
- * last step that actually finished, so the adapter can stop such a run and
- * report it instead of letting it spin.
+ * OpenCode answers a context-window overflow by compacting the conversation and
+ * continuing. When the part of the prompt that compaction cannot shrink (system
+ * prompt, instructions, tool schemas) is itself over the limit, every
+ * continuation overflows again and the run never ends. One production run
+ * logged 875 rounds of: step_start, text, step_finish (the compaction summary),
+ * a synthetic "continue" text, then ContextOverflowError — with no tool call in
+ * five hours.
+ *
+ * A finished step is therefore NOT progress (the compaction step finishes
+ * every round). Only a tool call is. The detector trips after `limit`
+ * overflow errors with no tool call between them, or after `cap` overflow
+ * errors in the whole run, whichever comes first.
  */
 export const OPENCODE_CONTEXT_OVERFLOW_LOOP_ERROR_CODE = "opencode_context_overflow_loop";
 export const DEFAULT_CONTEXT_OVERFLOW_LOOP_LIMIT = 5;
+export const DEFAULT_CONTEXT_OVERFLOW_RUN_CAP = 20;
 
-export function createContextOverflowLoopDetector(limit = DEFAULT_CONTEXT_OVERFLOW_LOOP_LIMIT) {
+export function createContextOverflowLoopDetector(
+  limit = DEFAULT_CONTEXT_OVERFLOW_LOOP_LIMIT,
+  cap = DEFAULT_CONTEXT_OVERFLOW_RUN_CAP,
+) {
   let buffer = "";
   let consecutive = 0;
+  let total = 0;
   let tripped = false;
   const consumeLine = (line: string) => {
     const trimmed = line.trim();
@@ -26,11 +37,12 @@ export function createContextOverflowLoopDetector(limit = DEFAULT_CONTEXT_OVERFL
     const rec = record as { type?: unknown; error?: { name?: unknown } | null };
     if (rec.type === "error" && rec.error && typeof rec.error === "object" && rec.error.name === "ContextOverflowError") {
       consecutive += 1;
-      if (consecutive >= limit) tripped = true;
+      total += 1;
+      if (consecutive >= limit || total >= cap) tripped = true;
       return;
     }
-    // A finished step or a tool call means the model made progress.
-    if (rec.type === "step_finish" || rec.type === "tool_use") consecutive = 0;
+    // A tool call is the only reliable sign the model is making progress.
+    if (rec.type === "tool_use") consecutive = 0;
   };
   return {
     /** Feed a stdout chunk; returns true once the loop limit is reached. */
@@ -51,6 +63,9 @@ export function createContextOverflowLoopDetector(limit = DEFAULT_CONTEXT_OVERFL
     },
     get consecutive() {
       return consecutive;
+    },
+    get total() {
+      return total;
     },
   };
 }
