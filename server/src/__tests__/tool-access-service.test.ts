@@ -3492,6 +3492,38 @@ describeEmbeddedPostgres("tool access service", () => {
     },
   );
 
+  it("keeps on-demand tool loading through updates that do not mention it, and lets an explicit null turn it off", async () => {
+    const company = await createCompany(db);
+    const service = createTestToolAccessService(db, {
+      deploymentMode: "authenticated",
+      deploymentExposure: "public",
+    });
+    const connection = await service.createConnection(company.id, {
+      name: "On-demand connection",
+      transport: "mcp_remote",
+      config: { url: "https://93.184.216.34/mcp", onDemandTools: { enabled: true } },
+      enabled: true,
+      status: "active",
+    });
+
+    // A client that edits another field and sends a config without the flag.
+    await service.updateConnection(connection.id, { config: { url: "https://93.184.216.34/mcp", note: "edited" } });
+    await expect(service.getConnection(connection.id)).resolves.toMatchObject({
+      config: { note: "edited", onDemandTools: { enabled: true } },
+    });
+
+    // A client that sends only transportConfig (which also replaces config).
+    await service.updateConnection(connection.id, { transportConfig: { url: "https://93.184.216.34/mcp" } });
+    await expect(service.getConnection(connection.id)).resolves.toMatchObject({
+      config: { onDemandTools: { enabled: true } },
+    });
+
+    // An explicit value wins, including turning it off.
+    await service.updateConnection(connection.id, { config: { url: "https://93.184.216.34/mcp", onDemandTools: null } });
+    const off = await service.getConnection(connection.id);
+    expect(off.config.onDemandTools ?? null).toBeNull();
+  }, 120_000);
+
   it("rejects a link-local token broker when a remote connection is updated", async () => {
     const company = await createCompany(db);
     const service = createTestToolAccessService(db, {
