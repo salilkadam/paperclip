@@ -21,6 +21,7 @@ vi.mock("@paperclipai/adapter-utils/execution-target", async (importOriginal) =>
   runAdapterExecutionTargetProcess: mocks.process,
 }));
 import { execute } from "./execute.js";
+import { loopRound, toolUse } from "./context-overflow.fixtures.js";
 
 const rawOutput = "private-output-canary";
 const rawError = "<html>504 Gateway Time-out private-provider-token-canary</html>";
@@ -128,4 +129,54 @@ describe("OpenCode timeout reporting", () => {
       resultJson: { adapterExecutionTimeout: { timeoutSec: 0.1, source: "configured" } } });
     expect(mocks.process).toHaveBeenCalledTimes(1);
   });
+
+  // Production loop shape (see context-overflow.fixtures.ts), written by a real
+  // child process: each round is step_start, text, step_finish (compaction),
+  // synthetic continue text, ContextOverflowError.
+  const loopScript = (rounds: number, recoverWithTool: boolean) => `#!/usr/bin/env node
+const round = ${JSON.stringify(loopRound())};
+const tool = ${JSON.stringify(toolUse())};
+let n = 0;
+const tick = () => {
+  if (${rounds} > 0 && n >= ${rounds}) {
+    ${recoverWithTool ? 'process.stdout.write(tool); process.stdout.write(JSON.stringify({ type: "text", sessionID: "ses_fixture", part: { type: "text", text: "done" } }) + "\\n"); process.exit(0);' : ""}
+  }
+  process.stdout.write(round);
+  n++;
+};
+setInterval(tick, 20);
+`;
+
+  it("stops a real local OpenCode process stuck in a context-overflow loop and clears its session", async () => {
+    const actual = await vi.importActual<typeof import("@paperclipai/adapter-utils/execution-target")>("@paperclipai/adapter-utils/execution-target");
+    mocks.process.mockImplementation(actual.runAdapterExecutionTargetProcess);
+    const command = path.join(dir, "fixture-opencode-loop");
+    await fs.writeFile(command, loopScript(0, false), { mode: 0o755 });
+    const logs: string[] = [];
+    const ctx = context(30, false);
+    ctx.config.command = command;
+    ctx.config.graceSec = 1;
+    ctx.runtime = { sessionId: "ses_fixture", sessionParams: { sessionId: "ses_fixture", cwd: dir }, sessionDisplayId: "ses_fixture", taskKey: null };
+    ctx.onLog = async (_stream, chunk) => { logs.push(chunk); };
+    const started = Date.now();
+    const result = await execute(ctx);
+    expect(Date.now() - started).toBeLessThan(15_000);
+    expect(result).toMatchObject({ timedOut: false, errorCode: "opencode_context_overflow_loop", clearSession: true });
+    expect(result.errorMessage).toContain("context limit");
+    expect(logs.join("")).toContain("stopping the run");
+  }, 30_000);
+
+  it("leaves a run alone when OpenCode recovers with a tool call after 4 overflows", async () => {
+    const actual = await vi.importActual<typeof import("@paperclipai/adapter-utils/execution-target")>("@paperclipai/adapter-utils/execution-target");
+    mocks.process.mockImplementation(actual.runAdapterExecutionTargetProcess);
+    const command = path.join(dir, "fixture-opencode-recovers");
+    await fs.writeFile(command, loopScript(4, true), { mode: 0o755 });
+    const ctx = context(30, false);
+    ctx.config.command = command;
+    const result = await execute(ctx);
+    expect(result.errorCode ?? null).not.toBe("opencode_context_overflow_loop");
+    expect(result.clearSession).not.toBe(true);
+    // Not killed by the detector (exit code stays the adapter's normal mapping).
+    expect(result.signal).toBeNull();
+  }, 30_000);
 });

@@ -53,6 +53,10 @@ import {
   readPaperclipIssueWorkModeFromContext,
   resolveLegacyPaperclipDesiredSkillNames,
 } from "@paperclipai/adapter-utils/server-utils";
+import {
+  createContextOverflowLoopDetector,
+  OPENCODE_CONTEXT_OVERFLOW_LOOP_ERROR_CODE,
+} from "./context-overflow.js";
 import { isOpenCodeUnknownSessionError, parseOpenCodeJsonl, createOpenCodeJsonlParser } from "./parse.js";
 import {
   ensureOpenCodeModelConfiguredAndAvailable,
@@ -682,6 +686,36 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           costStatus: parsed.usageComplete || parsed.costUsd != null ? undefined : "unpriced",
           usageBasis: "per_run", provider, biller: resolveOpenCodeBiller(accountingEnv, provider), billingType: apiKeyBillingType(provider, accountingEnv), model, complete: false };
       });
+      // Stop a run that is stuck retrying a context-window overflow (see
+      // context-overflow.ts). Only a local process can be signalled here.
+      // A remote process cannot be signalled from here, so the guard is
+      // local-only: a remote run keeps its own timeout and normal result.
+      const overflowLoop = executionTargetIsRemote ? null : createContextOverflowLoopDetector();
+      let spawned: { pid: number; processGroupId: number | null } | null = null;
+      let overflowStopped = false;
+      let killTimer: ReturnType<typeof setTimeout> | null = null;
+      const signalSpawned = (signal: NodeJS.Signals) => {
+        if (!spawned) return;
+        const group = spawned.processGroupId && spawned.processGroupId > 0 ? -spawned.processGroupId : null;
+        try {
+          process.kill(group ?? spawned.pid, signal);
+        } catch {
+          // The group may be gone; fall back to the direct child.
+          if (group !== null) try { process.kill(spawned.pid, signal); } catch { /* already exited */ }
+        }
+      };
+      const stopForOverflowLoop = async () => {
+        if (overflowStopped || !overflowLoop) return;
+        overflowStopped = true;
+        // Stop first: a failing log write must not leave the loop running.
+        signalSpawned("SIGTERM");
+        killTimer = setTimeout(() => signalSpawned("SIGKILL"), Math.max(1, graceSec) * 1000);
+        killTimer.unref?.();
+        await onLog(
+          "stderr",
+          `[paperclip] OpenCode hit the model's context limit ${overflowLoop.total} times (${overflowLoop.consecutive} in a row with no tool call); stopping the run. The next run starts a fresh session.\n`,
+        ).catch(() => undefined);
+      };
       const proc = await runAdapterExecutionTargetProcess(runId, runtimeExecutionTarget, command, args, {
         onProcessStopped: providerStop.beginInvocation(),
         // Keep a long sandbox run off the synchronous command HTTP request.
@@ -695,9 +729,15 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         stdin: prompt,
         timeoutSec,
         graceSec,
-        onSpawn,
+        onSpawn: async (meta) => {
+          spawned = { pid: meta.pid, processGroupId: meta.processGroupId };
+          await onSpawn?.(meta);
+        },
         onRuntimeProgress: ctx.onRuntimeProgress,
-        onLog: accountingLog,
+        onLog: async (stream, chunk) => {
+          await accountingLog(stream, chunk);
+          if (stream === "stdout" && overflowLoop && !overflowStopped && overflowLoop.push(chunk)) await stopForOverflowLoop();
+        },
         runLogTail: paperclipBridge?.runLogTail,
         settleRunDisposition: paperclipBridge?.settleRunDisposition,
       });
@@ -717,7 +757,8 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         parsed.usageComplete = retained.usageComplete;
         parsed.costUsd = retained.costUsd;
       }
-      return { proc, rawStderr: proc.stderr, parsed };
+      if (killTimer) clearTimeout(killTimer);
+      return { proc, rawStderr: proc.stderr, parsed, overflowLoop: overflowStopped };
     };
 
     const toResult = (
@@ -725,9 +766,33 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         proc: { exitCode: number | null; signal: string | null; timedOut: boolean; stdout: string; stderr: string; errorCode?: string | null };
         rawStderr: string;
         parsed: ReturnType<typeof parseOpenCodeJsonl>;
+        overflowLoop?: boolean;
       },
       clearSessionOnMissingSession = false,
     ): AdapterExecutionResult => {
+      if (attempt.overflowLoop && !attempt.proc.timedOut) {
+        return {
+          exitCode: attempt.proc.exitCode ?? 1,
+          signal: attempt.proc.signal,
+          timedOut: false,
+          usageComplete: false,
+          usage: attempt.parsed.usageReported ? attempt.parsed.usage : undefined,
+          usageBasis: "per_run",
+          provider: parseModelProvider(model || null),
+          biller: resolveOpenCodeBiller(accountingEnv, parseModelProvider(model || null)),
+          model,
+          billingType: apiKeyBillingType(parseModelProvider(model || null), accountingEnv),
+          costUsd: attempt.parsed.costUsd,
+          costStatus: attempt.parsed.usageComplete || attempt.parsed.costUsd != null ? undefined : "unpriced",
+          errorCode: OPENCODE_CONTEXT_OVERFLOW_LOOP_ERROR_CODE,
+          errorMessage:
+            "OpenCode kept exceeding the model's context limit and could not recover; the run was stopped and the next run starts a fresh session. Reduce the agent's tool list or instructions if this repeats.",
+          resultJson: { adapterExecutionTimeout, stdout: attempt.proc.stdout, stderr: attempt.proc.stderr },
+          summary: attempt.parsed.summary,
+          // Resuming the overflowing session would loop again.
+          clearSession: true,
+        };
+      }
       if (attempt.proc.timedOut) {
         return {
           exitCode: attempt.proc.exitCode,
@@ -747,7 +812,8 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           // timer fired, and provider stderr is not safe exception text.
           errorMessage: "OpenCode execution timed out",
           resultJson: { adapterExecutionTimeout },
-          clearSession: clearSessionOnMissingSession,
+          // A run stopped for an overflow loop must not resume that session.
+          clearSession: clearSessionOnMissingSession || Boolean(attempt.overflowLoop),
         };
       }
 
@@ -818,6 +884,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       if (
         sessionId &&
         initialFailed &&
+        !initial.overflowLoop &&
         isOpenCodeUnknownSessionError(initial.proc.stdout, initial.rawStderr)
       ) {
         await onLog(
