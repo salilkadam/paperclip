@@ -249,16 +249,22 @@ describeEmbeddedPostgres("tool gateway service", () => {
       expect(fixtureNames(await gateway.listToolsForSession(session.token)).length).toBeGreaterThan(0);
       vi.stubEnv("PAPERCLIP_TOOL_GATEWAY_FIXTURES", "");
       vi.stubEnv("NODE_ENV", "production");
-      expect(fixtureNames(await gateway.listToolsForSession(session.token))).toEqual([]);
+      const productionTools = await gateway.listToolsForSession(session.token);
+      expect(fixtureNames(productionTools)).toEqual([]);
+      // Only the fixtures go: the real built-in tools stay.
+      expect(productionTools.some((tool) => tool.name.startsWith("paperclip-self:") || tool.pluginId === "paperclip-self")).toBe(true);
       await expect(gateway.executeTool({
         sessionToken: session.token,
         tool: "mcp-remote-fixture:echo",
         parameters: { message: "hi" },
-      })).rejects.toBeTruthy();
+      })).rejects.toMatchObject({ status: 404 });
+      // The explicit override still wins in production.
+      vi.stubEnv("PAPERCLIP_TOOL_GATEWAY_FIXTURES", "true");
+      expect(fixtureNames(await gateway.listToolsForSession(session.token)).length).toBeGreaterThan(0);
     } finally {
       vi.unstubAllEnvs();
     }
-  });
+  }, 120_000);
 
   it("gates write tools with an action request and executes only stored reviewed arguments once", async () => {
     const { company, agent, run } = await createRunFixture(db);
