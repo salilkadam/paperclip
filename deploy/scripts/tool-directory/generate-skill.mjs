@@ -68,6 +68,9 @@ Rules:
 - \`run_tool\` applies the same permissions and approvals as calling the tool
   directly. A refusal means you may not do that; do not retry another way.
 - If a tool named here is already in your tool list, call it directly.
+- This directory lists every connection in the company. Your access may be narrower: if
+  \`search_tools\` finds nothing for an exact name, that tool is not installed for you.
+  Say so in your reply (or ask your manager) instead of working around it.
 - Google (Drive, Gmail, Calendar, Docs, Sheets) is never here: use the Connect Hub
   tools, as your instructions say. Email goes only through the approved email route.
 
