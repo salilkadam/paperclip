@@ -2593,6 +2593,24 @@ describeEmbeddedPostgres("tool access service", () => {
     expect(reconnected.connection.agentInstructions).toEqual(settings);
   });
 
+  it("keeps on-demand tool loading when a gallery app is reconnected", async () => {
+    const company = await createCompany(db);
+    const service = createTestToolAccessService(db);
+    const actor = { actorType: "user" as const, actorId: "board" };
+    const input = { galleryKey: "google-chat", connectionMethodKey: "customer-read-oauth", grantKind: "user" as const, oauthClient: { clientId: "ondemand-client", clientSecret: "ondemand-secret" } };
+    const initial = await service.connectGalleryApp(company.id, input, actor);
+    const current = await service.getConnection(initial.connectionId);
+    await db.update(toolConnections).set({
+      status: "active",
+      enabled: true,
+      config: { ...current.config, onDemandTools: { enabled: true } },
+    }).where(eq(toolConnections.id, initial.connectionId));
+
+    const reconnected = await service.connectGalleryApp(company.id, { ...input, reconnectConnectionId: initial.connectionId }, actor);
+    expect(reconnected.connectionId).toBe(initial.connectionId);
+    expect((await service.getConnection(initial.connectionId)).config.onDemandTools).toEqual({ enabled: true });
+  }, 120_000);
+
   it.each(["user", "organization"] as const)("preserves the %s Workspace request when account-page reconnect omits a selection", async (kind) => {
     const company = await createCompany(db);
     const service = createTestToolAccessService(db);

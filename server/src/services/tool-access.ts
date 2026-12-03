@@ -2133,6 +2133,8 @@ export function toolAccessService(
             : {}),
         }
       : { ...baseConfig, quarantineNewEntries: false, unverifiedServer: true };
+    // Re-setup rebuilds the config; keep the operator's on-demand tool loading.
+    config = preserveOnDemandToolsSetting(asRecord(retainedConnection?.config), config);
     if (method && isPaperclipCloudConnectorStrategy(method.oauthStrategy)) {
       const connectorProfile = method.connectorProfile;
       const profile = managedConnectorProfile(connectorProfile);

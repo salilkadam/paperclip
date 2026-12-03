@@ -26,7 +26,8 @@ for (const id of ids) {
   const apiSame = JSON.stringify(c.config) === JSON.stringify(before.config) && JSON.stringify(c.transportConfig) === JSON.stringify(before.transport);
   console.log(c.name, "api config == db:", apiSame, "current onDemand:", JSON.stringify(before.config.onDemandTools ?? null));
   if (enable === null || !apiSame) continue;
-  const config = { ...before.config }; if (enable) config.onDemandTools = { enabled: true }; else delete config.onDemandTools;
+  // The server keeps the setting when a config omits it, so "off" must send an explicit null.
+  const config = { ...before.config, onDemandTools: enable ? { enabled: true } : null };
   const r = await fetch(`${API}/tool-connections/${c.id}`, { method: "PATCH", headers: H, body: JSON.stringify({ config, transportConfig: before.transport }) });
   if (!r.ok) { console.log("  PATCH", r.status, (await r.text()).slice(0, 300)); continue; }
   const after = db(id);
@@ -35,4 +36,6 @@ for (const id of ids) {
     "| transport same:", JSON.stringify(after.transport) === JSON.stringify(before.transport),
     "| creds same:", JSON.stringify(after.creds) === JSON.stringify(before.creds) && JSON.stringify(after.refs) === JSON.stringify(before.refs),
     "| enabled/status:", after.enabled, after.status);
+  const nowOn = after.config.onDemandTools?.enabled === true || after.config.onDemandTools === true || after.config.loadToolsOnDemand === true;
+  if (nowOn !== enable) { console.error(`  FAILED: on-demand is ${nowOn ? "on" : "off"}, wanted ${enable ? "on" : "off"}`); process.exitCode = 1; }
 }
