@@ -30,6 +30,9 @@ import {
   chatEndpointResources,
   chatEndpoints,
   companies,
+  documents,
+  issueApprovals,
+  issueDocuments,
   issueThreadInteractions,
   issues,
 } from "@paperclipai/db";
@@ -105,7 +108,14 @@ const CHANNEL_PROBE_TTL_MS = 10 * 60_000;
 const MAX_BODY = 1500;
 
 type SubjectKind = "interaction" | "approval";
-type CardContent = { title: string; body: string; url: string | null };
+type CardContent = {
+  title: string;
+  body: string;
+  url: string | null;
+  /** Server-built deep link to the document being approved, when one is known. */
+  docUrl?: string | null;
+  docTitle?: string | null;
+};
 export type BoardCardPost = {
   version: 1;
   op: "post";
@@ -155,6 +165,105 @@ function boardUrl(base: string | null | undefined, path: string): string | null 
   } catch {
     return null;
   }
+}
+
+/**
+ * Deep link that opens a document inside the issue page (viewer=full), so an
+ * approval card can point at exactly what the board must read. Server-built
+ * only: the key comes from `issue_documents`, never rendered raw from a payload.
+ */
+function documentAnnotationUrl(baseUrl: string | null | undefined, issueId: string, documentKey: string): string | null {
+  const base = boardUrl(baseUrl, `/issues/${encodeURIComponent(issueId)}`);
+  if (!base) return null;
+  const url = `${base}#document-${encodeURIComponent(documentKey)}&viewer=full`;
+  return url.length > 2048 ? null : url;
+}
+
+/** `path/to/contract-final.pdf` -> `contract final` (a human label for a document key). */
+function humanizeDocumentKey(documentKey: string): string {
+  const last = documentKey.slice(documentKey.lastIndexOf("/") + 1);
+  const stem = last.includes(".") ? last.slice(0, last.lastIndexOf(".")) : last;
+  const words = stem.replace(/[-_]+/g, " ").trim();
+  return words || documentKey;
+}
+
+/** Optional precision pointers `payload.documentRefs` may carry on an approval. */
+type ApprovalDocumentRef = { documentKey: string; issueId?: string; title?: string };
+function parseDocumentRefs(payload: Record<string, unknown>): ApprovalDocumentRef[] {
+  const raw = Array.isArray(payload.documentRefs) ? payload.documentRefs : [];
+  const refs: ApprovalDocumentRef[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const e = entry as Record<string, unknown>;
+    if (typeof e.documentKey !== "string" || !e.documentKey.trim()) continue;
+    const ref: ApprovalDocumentRef = { documentKey: e.documentKey };
+    if (typeof e.issueId === "string" && e.issueId.trim()) ref.issueId = e.issueId;
+    if (typeof e.title === "string" && e.title.trim()) ref.title = e.title;
+    refs.push(ref);
+  }
+  return refs;
+}
+
+/** The document an approval card should point at, resolved from linked issues. */
+type ApprovalLinkedDoc = { issueId: string; documentKey: string; title: string };
+
+/**
+ * Resolve the document each pending approval should link: docs attached to
+ * issues linked to the approval (`issue_approvals`), skipping private issues
+ * entirely. Default is the most recently updated linked doc; an approval may
+ * pin a specific one via `payload.documentRefs`.
+ */
+async function resolveApprovalDocs(
+  db: Db,
+  companyId: string,
+  rows: ApprovalRow[],
+): Promise<Map<string, ApprovalLinkedDoc>> {
+  const out = new Map<string, ApprovalLinkedDoc>();
+  if (rows.length === 0) return out;
+  const links = await db
+    .select({
+      approvalId: issueApprovals.approvalId,
+      issueId: issues.id,
+      documentKey: issueDocuments.key,
+      documentTitle: documents.title,
+    })
+    .from(issueApprovals)
+    .innerJoin(issues, and(
+      eq(issues.id, issueApprovals.issueId),
+      eq(issues.companyId, companyId),
+      sql`${issues.visibility} <> 'private'`,
+    ))
+    .innerJoin(issueDocuments, and(
+      eq(issueDocuments.issueId, issues.id),
+      eq(issueDocuments.companyId, companyId),
+    ))
+    .innerJoin(documents, eq(documents.id, issueDocuments.documentId))
+    .where(inArray(issueApprovals.approvalId, rows.map((row) => row.id)))
+    .orderBy(desc(issueDocuments.updatedAt));
+  const byApproval = new Map<string, typeof links>();
+  for (const link of links) {
+    const bucket = byApproval.get(link.approvalId) ?? [];
+    bucket.push(link);
+    byApproval.set(link.approvalId, bucket);
+  }
+  const rowById = new Map(rows.map((row) => [row.id, row]));
+  for (const [approvalId, candidates] of byApproval) {
+    // `candidates` is newest-first; explicit refs (in payload order) win.
+    let chosen = candidates[0]!;
+    let chosenTitle = chosen.documentTitle;
+    for (const ref of parseDocumentRefs(rowById.get(approvalId)?.payload ?? {})) {
+      const match = candidates.find((link) =>
+        link.documentKey === ref.documentKey && (!ref.issueId || ref.issueId === link.issueId));
+      if (match) {
+        chosen = match;
+        chosenTitle = ref.title ?? match.documentTitle;
+        break;
+      }
+    }
+    const title = (chosenTitle ?? "").trim() || humanizeDocumentKey(chosen.documentKey);
+    out.set(approvalId, { issueId: chosen.issueId, documentKey: chosen.documentKey, title });
+  }
+  return out;
 }
 
 const INTERACTION_OUTCOME: Record<string, string> = {
@@ -244,7 +353,10 @@ export function interactionCardContent(row: InteractionRow, input: {
 }
 
 /** What the board reads for one pending approval: title and summary only, never the payload. */
-export function approvalCardContent(row: ApprovalRow, input: { baseUrl: string | null | undefined; issuePrefix: string }): CardContent {
+export function approvalCardContent(
+  row: ApprovalRow,
+  input: { baseUrl: string | null | undefined; issuePrefix: string; doc?: ApprovalLinkedDoc | null },
+): CardContent {
   const url = boardUrl(input.baseUrl, `/${input.issuePrefix}/approvals/${row.id}`);
   const title = typeof row.payload.title === "string" && row.payload.title.trim()
     ? row.payload.title
@@ -254,7 +366,15 @@ export function approvalCardContent(row: ApprovalRow, input: { baseUrl: string |
     typeof row.payload.summary === "string" ? row.payload.summary : "",
     "Decide in Paperclip.",
   ];
-  return { title: clip(safeText(title), 140), body: clip(safeText(lines.filter(Boolean).join("\n\n"))), url };
+  // The link directors click to read what they are approving is built here,
+  // server-side from the issue_documents join; nothing agent-supplied is used.
+  const docUrl = input.doc ? documentAnnotationUrl(input.baseUrl, input.doc.issueId, input.doc.documentKey) : null;
+  return {
+    title: clip(safeText(title), 140),
+    body: clip(safeText(lines.filter(Boolean).join("\n\n"))),
+    url,
+    ...(docUrl && input.doc ? { docUrl, docTitle: clip(safeText(input.doc.title), 140) } : {}),
+  };
 }
 
 function settledContent(content: CardContent, outcome: string): CardContent {
@@ -277,8 +397,9 @@ function safeCardForPublication(payload: SafeChatPublicationPayload, provider: "
 }
 
 function cardPayload(id: string, content: CardContent, actions: SafeExternalChatCardAction[] = []): SafeChatPublicationPayload {
+  const docLine = content.docUrl ? `\n\nApprove document: ${content.docUrl}` : "";
   return {
-    text: `${content.title}\n\n${content.body}${content.url ? `\n\n${content.url}` : ""}`,
+    text: `${content.title}\n\n${content.body}${docLine}${content.url ? `\n\n${content.url}` : ""}`,
     interactionId: id,
     card: {
       schema: "paperclip.chat.card.v1",
@@ -287,6 +408,9 @@ function cardPayload(id: string, content: CardContent, actions: SafeExternalChat
       body: content.body,
       actions: [
         ...actions,
+        ...(content.docUrl && content.docTitle
+          ? [{ type: "link" as const, label: clip(`Approve document: ${content.docTitle}`, 75), url: content.docUrl }]
+          : []),
         ...(content.url ? [{ type: "link" as const, label: "Open in Paperclip", url: content.url }] : []),
       ],
     },
@@ -525,13 +649,28 @@ export function createBoardCards(db: Db, options: BoardCardOptions) {
           or(sql`${approvals.payload}->>'source' is null`, sql`${approvals.payload}->>'source' <> 'tool_gateway'`),
         ));
       const approvalLatest = await latestPostsFor(companyId, "approval", pendingApprovals.map((r) => r.id));
+      const approvalDocs = await resolveApprovalDocs(db, companyId, pendingApprovals);
       for (const row of pendingApprovals) {
         const last = approvalLatest.get(row.id);
-        if (last && !(await mayRestage(last, dest.endpoint, channelId))) continue;
-        const rev = last ? Number((last.payload as unknown as BoardCardPost).rev ?? 0) + 1 : 0;
+        const canPost = !last || (await mayRestage(last, dest.endpoint, channelId));
         const content = row.privateLinked
+          // Private work stays content-free: the card reveals only that an
+          // approval exists, never the issue, document title, or key.
           ? { title: "An approval needs the board", body: `${row.agentName ?? "Someone"} requests a board approval on a private task. Decide in Paperclip.`, url: approvalCardContent(row, { baseUrl, issuePrefix }).url }
-          : approvalCardContent(row, { baseUrl, issuePrefix });
+          : approvalCardContent(row, { baseUrl, issuePrefix, doc: approvalDocs.get(row.id) ?? null });
+        if (!canPost) {
+          // One-time repair: an approval card shipped before its document was
+          // linked (or before doc links existed) gets replaced once, not every
+          // sweep.
+          const prev = last!.payload as unknown as BoardCardPost;
+          const needsDocUpgrade = !deadPost(last!) &&
+            Number(prev.rev ?? 0) + 1 < BOARD_CARD_MAX_REVS &&
+            !prev.content?.docUrl &&
+            Boolean(content.docUrl);
+          if (!needsDocUpgrade) continue;
+          await stageSettle(last!, "Updated");
+        }
+        const rev = last ? Number((last.payload as unknown as BoardCardPost).rev ?? 0) + 1 : 0;
         await stagePost(dest, { subjectKind: "approval", subjectId: row.id, rev, issueId: null, content });
       }
 

@@ -646,11 +646,14 @@ export {
 } from "./onboarding-seed.js";
 
 export {
+  approvalDocumentRefSchema,
+  approvalPayloadSchema,
   createApprovalSchema,
   resolveApprovalSchema,
   requestApprovalRevisionSchema,
   resubmitApprovalSchema,
   addApprovalCommentSchema,
+  type ApprovalDocumentRef,
   type CreateApproval,
   type ResolveApproval,
   type RequestApprovalRevision,
