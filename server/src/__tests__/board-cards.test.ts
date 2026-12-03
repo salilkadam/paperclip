@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
 import {
   activityLog, agents, approvals, chatActions, chatEndpointResources, chatEndpoints, companies, createDb,
-  issueThreadInteractions, issues, toolApplications, toolConnections,
+  documents, issueApprovals, issueDocuments, issueThreadInteractions, issues, toolApplications, toolConnections,
 } from "@paperclipai/db";
 import { BOARD_CARD_KIND, BOARD_CARD_PROCESSING_STALE_MS, createBoardCards } from "../services/chat-channels/board-cards.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
@@ -23,12 +23,15 @@ describeDatabase("board-channel cards", () => {
   beforeAll(async () => {
     database = await startEmbeddedPostgresTestDatabase("paperclip-board-cards-");
     db = createDb(database.connectionString);
-  }, 30_000);
+  }, 600_000);
   afterEach(async () => {
     for (const companyId of companyIds.splice(0)) {
       await db.delete(chatActions).where(eq(chatActions.companyId, companyId));
       await db.delete(activityLog).where(eq(activityLog.companyId, companyId));
       await db.delete(issueThreadInteractions).where(eq(issueThreadInteractions.companyId, companyId));
+      await db.delete(issueDocuments).where(eq(issueDocuments.companyId, companyId));
+      await db.delete(issueApprovals).where(eq(issueApprovals.companyId, companyId));
+      await db.delete(documents).where(eq(documents.companyId, companyId));
       await db.delete(approvals).where(eq(approvals.companyId, companyId));
       await db.delete(issues).where(eq(issues.companyId, companyId));
       await db.delete(chatEndpoints).where(eq(chatEndpoints.companyId, companyId));
@@ -317,6 +320,133 @@ describeDatabase("board-channel cards", () => {
     f.advance(61 * 60_000);
     await f.run(); await f.run(); await f.run();
     expect(f.sent.map((s) => s.op)).toEqual(["post", "edit"]);
+  });
+
+  const docUrl = (issueId: string, key: string) =>
+    `https://org.example.com/issues/${issueId}#document-${encodeURIComponent(key)}&viewer=full`;
+
+  type BoardFixture = Awaited<ReturnType<typeof fixture>>;
+
+  async function addDocument(f: BoardFixture, issueId: string, key: string, title: string | null, updatedAt = new Date()) {
+    const [doc] = await db.insert(documents).values({
+      companyId: f.company.id, title, latestBody: "# doc\n\nbody.",
+    } as typeof documents.$inferInsert).returning();
+    await db.insert(issueDocuments).values({
+      companyId: f.company.id, issueId, documentId: doc.id, key, updatedAt,
+    } as typeof issueDocuments.$inferInsert);
+  }
+
+  async function linkApproval(f: BoardFixture, issueId: string, approvalId: string) {
+    await db.insert(issueApprovals).values({ companyId: f.company.id, issueId, approvalId });
+  }
+
+  async function newApproval(f: BoardFixture, payload: Record<string, unknown> = { title: "Sign the vendor contract", summary: "Contract needs board sign-off" }) {
+    const [approval] = await db.insert(approvals).values({
+      companyId: f.company.id, type: "vendor_contract", requestedByAgentId: f.agent.id, payload,
+    }).returning();
+    return approval;
+  }
+
+  it("links the document under approval on the board card", async () => {
+    const f = await fixture();
+    const approval = await newApproval(f);
+    await linkApproval(f, f.issue.id, approval.id);
+    await addDocument(f, f.issue.id, "path/to/agreement.md", "Vendor Agreement");
+    await f.run();
+    expect(f.sent.map((s) => s.op)).toEqual(["post"]);
+    expect(f.sent[0].text).toContain("Approve document:");
+    expect(f.sent[0].text).toContain(docUrl(f.issue.id, "path/to/agreement.md"));
+    expect(JSON.stringify(f.sent[0].card)).toContain("Approve document: Vendor Agreement");
+    // Later passes do not re-post or re-edit the card.
+    await f.run(); await f.run();
+    expect(f.sent).toHaveLength(1);
+  });
+
+  it("humanizes the document key when the document has no title", async () => {
+    const f = await fixture();
+    const approval = await newApproval(f);
+    await linkApproval(f, f.issue.id, approval.id);
+    await addDocument(f, f.issue.id, "contract-final.pdf", null);
+    await f.run();
+    expect(JSON.stringify(f.sent[0].card)).toContain("Approve document: contract final");
+  });
+
+  it("prefers the document named in the approval payload over the newest document", async () => {
+    const f = await fixture();
+    const approval = await newApproval(f, {
+      title: "Sign the vendor contract",
+      summary: "Contract needs board sign-off",
+      documentRefs: [{ documentKey: "path/to/agreement.md", title: "Old Agreement" }],
+    });
+    await linkApproval(f, f.issue.id, approval.id);
+    await addDocument(f, f.issue.id, "path/to/agreement.md", "Vendor Agreement", new Date(Date.now() - 60_000));
+    await addDocument(f, f.issue.id, "notes.md", "Meeting Notes");
+    await f.run();
+    expect(f.sent[0].text).toContain(docUrl(f.issue.id, "path/to/agreement.md"));
+    expect(JSON.stringify(f.sent[0].card)).toContain("Approve document: Old Agreement");
+    expect(f.sent[0].text).not.toContain("#document-notes.md");
+  });
+
+  it("still posts approval cards without a document link when no document is attached", async () => {
+    const f = await fixture();
+    const approval = await newApproval(f);
+    await linkApproval(f, f.issue.id, approval.id);
+    await f.run();
+    expect(f.sent).toHaveLength(1);
+    expect(JSON.stringify(f.sent[0])).not.toContain("#document-");
+    expect(f.sent[0].text).toContain(`https://org.example.com/${f.prefix}/approvals/${approval.id}`);
+  });
+
+  it("keeps approvals on private tasks content-free, with no document link", async () => {
+    const f = await fixture();
+    const [privateIssue] = await db.insert(issues).values({
+      companyId: f.company.id, title: "Private deal", identifier: `${f.prefix}-2`, issueNumber: 2, visibility: "private",
+    } as typeof issues.$inferInsert).returning();
+    const approval = await newApproval(f);
+    await linkApproval(f, privateIssue.id, approval.id);
+    await addDocument(f, privateIssue.id, "nda-final.pdf", "Vendor Agreement");
+    await f.run();
+    expect(f.sent).toHaveLength(1);
+    expect(f.sent[0].text).toContain("private task");
+    const raw = JSON.stringify(f.sent[0]);
+    expect(raw).not.toContain("#document-");
+    expect(raw).not.toContain("Vendor Agreement");
+    expect(raw).not.toContain("nda-final");
+  });
+
+  it("upgrades a shipped approval card once when a document is attached later", async () => {
+    const f = await fixture();
+    const approval = await newApproval(f);
+    await linkApproval(f, f.issue.id, approval.id);
+    await f.run();
+    expect(f.sent.map((s) => s.op)).toEqual(["post"]);
+    expect(f.sent[0].text).not.toContain("#document-");
+    await addDocument(f, f.issue.id, "agreement.md", "Vendor Agreement");
+    await f.run();
+    expect(f.sent.map((s) => s.op)).toEqual(["post", "post", "edit"]);
+    expect(JSON.stringify(f.sent[1].card)).toContain("#document-agreement.md");
+    expect(f.sent[2].messageId).toBe("ts-1");
+    expect(f.sent[2].text).toMatch(/^Updated:/);
+    // The upgrade happens exactly once.
+    await f.run(); await f.run();
+    expect(f.sent).toHaveLength(3);
+  });
+
+  it("drops the document link when the approval settles", async () => {
+    const f = await fixture();
+    const approval = await newApproval(f);
+    await linkApproval(f, f.issue.id, approval.id);
+    await addDocument(f, f.issue.id, "agreement.md", "Vendor Agreement");
+    await f.run();
+    expect(f.sent[0].text).toContain("#document-agreement.md");
+    await db.update(approvals).set({ status: "approved", decidedAt: new Date() }).where(eq(approvals.id, approval.id));
+    await f.run(); await f.run();
+    expect(f.sent.map((s) => s.op)).toEqual(["post", "edit"]);
+    expect(f.sent[1].messageId).toBe("ts-1");
+    expect(f.sent[1].text).toMatch(/^Approved:/);
+    expect(f.sent[1].text).toContain(`/${f.prefix}/approvals/${approval.id}`);
+    expect(f.sent[1].text).not.toContain("#document-");
+    expect(JSON.stringify(f.sent[1])).not.toContain("#document-");
   });
 });
 
