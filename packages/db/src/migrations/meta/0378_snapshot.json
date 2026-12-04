@@ -1,6 +1,6 @@
 {
-  "id": "406521f8-5352-415b-805d-786854381e03",
-  "prevId": "9c1b4cac-52f1-4c6e-89b3-c9a7816016c7",
+  "id": "d5e6845c-c101-43d9-aa5b-2de5d8de4e71",
+  "prevId": "76b82978-baa3-4645-b6a4-2ab6ddaf5250",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -9840,6 +9840,109 @@
       },
       "isRLSEnabled": false
     },
+    "public.chat_board_trust_notices": {
+      "name": "chat_board_trust_notices",
+      "schema": "",
+      "columns": {
+        "company_id": {
+          "name": "company_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "endpoint_id": {
+          "name": "endpoint_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "principal_id": {
+          "name": "principal_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "last_notice_at": {
+          "name": "last_notice_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "chat_board_trust_notices_endpoint_principal_uq": {
+          "name": "chat_board_trust_notices_endpoint_principal_uq",
+          "columns": [
+            {
+              "expression": "endpoint_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "principal_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "chat_board_trust_notices_company_id_companies_id_fk": {
+          "name": "chat_board_trust_notices_company_id_companies_id_fk",
+          "tableFrom": "chat_board_trust_notices",
+          "tableTo": "companies",
+          "columnsFrom": [
+            "company_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "chat_board_trust_notices_company_endpoint_fk": {
+          "name": "chat_board_trust_notices_company_endpoint_fk",
+          "tableFrom": "chat_board_trust_notices",
+          "tableTo": "chat_endpoints",
+          "columnsFrom": [
+            "company_id",
+            "endpoint_id"
+          ],
+          "columnsTo": [
+            "company_id",
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "chat_board_trust_notices_company_principal_fk": {
+          "name": "chat_board_trust_notices_company_principal_fk",
+          "tableFrom": "chat_board_trust_notices",
+          "tableTo": "chat_external_principals",
+          "columnsFrom": [
+            "company_id",
+            "principal_id"
+          ],
+          "columnsTo": [
+            "company_id",
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.chat_conversations": {
       "name": "chat_conversations",
       "schema": "",
@@ -9909,6 +10012,13 @@
         },
         "is_direct_message": {
           "name": "is_direct_message",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "board_trusted": {
+          "name": "board_trusted",
           "type": "boolean",
           "primaryKey": false,
           "notNull": true,
@@ -10597,6 +10707,20 @@
           "notNull": true,
           "default": false
         },
+        "board_trusted": {
+          "name": "board_trusted",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "board_cards": {
+          "name": "board_cards",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "execution_defaults": {
           "name": "execution_defaults",
           "type": "jsonb",
@@ -10670,6 +10794,44 @@
             }
           ],
           "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "chat_endpoint_resources_board_trusted_uq": {
+          "name": "chat_endpoint_resources_board_trusted_uq",
+          "columns": [
+            {
+              "expression": "company_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "provider_resource_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"chat_endpoint_resources\".\"board_trusted\"",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "chat_endpoint_resources_board_cards_uq": {
+          "name": "chat_endpoint_resources_board_cards_uq",
+          "columns": [
+            {
+              "expression": "company_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"chat_endpoint_resources\".\"board_cards\"",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -16785,6 +16947,13 @@
           "notNull": true,
           "default": false
         },
+        "is_company_default": {
+          "name": "is_company_default",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "config": {
           "name": "config",
           "type": "jsonb",
@@ -16907,6 +17076,22 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "company_secret_provider_configs_company_default_uq": {
+          "name": "company_secret_provider_configs_company_default_uq",
+          "columns": [
+            {
+              "expression": "company_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"company_secret_provider_configs\".\"is_company_default\" = true",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -16981,6 +17166,18 @@
         "provider_version_ref": {
           "name": "provider_version_ref",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "provider": {
+          "name": "provider",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "provider_config_id": {
+          "name": "provider_config_id",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": false
         },
@@ -17115,6 +17312,19 @@
             "id"
           ],
           "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "company_secret_versions_provider_config_id_company_secret_provider_configs_id_fk": {
+          "name": "company_secret_versions_provider_config_id_company_secret_provider_configs_id_fk",
+          "tableFrom": "company_secret_versions",
+          "tableTo": "company_secret_provider_configs",
+          "columnsFrom": [
+            "provider_config_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
           "onUpdate": "no action"
         },
         "company_secret_versions_created_by_agent_id_agents_id_fk": {
@@ -28508,6 +28718,13 @@
           "primaryKey": false,
           "notNull": true
         },
+        "checkout_name": {
+          "name": "checkout_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "''"
+        },
         "object_key": {
           "name": "object_key",
           "type": "text",
@@ -28601,8 +28818,8 @@
           "method": "btree",
           "with": {}
         },
-        "execution_workspace_restore_points_live_generation_uniq": {
-          "name": "execution_workspace_restore_points_live_generation_uniq",
+        "execution_workspace_restore_points_live_checkout_uniq": {
+          "name": "execution_workspace_restore_points_live_checkout_uniq",
           "columns": [
             {
               "expression": "execution_workspace_id",
@@ -28612,6 +28829,12 @@
             },
             {
               "expression": "generation",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "checkout_name",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -50952,6 +51175,126 @@
         "smoke_runs_company_id_companies_id_fk": {
           "name": "smoke_runs_company_id_companies_id_fk",
           "tableFrom": "smoke_runs",
+          "tableTo": "companies",
+          "columnsFrom": [
+            "company_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.social_post_content": {
+      "name": "social_post_content",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "company_id": {
+          "name": "company_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "social_account_id": {
+          "name": "social_account_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "content_hash": {
+          "name": "content_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "remote_post_id": {
+          "name": "remote_post_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "duplicate_of": {
+          "name": "duplicate_of",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "social_post_content_account_hash_uq": {
+          "name": "social_post_content_account_hash_uq",
+          "columns": [
+            {
+              "expression": "company_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "social_account_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "content_hash",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "social_post_content_remote_post_idx": {
+          "name": "social_post_content_remote_post_idx",
+          "columns": [
+            {
+              "expression": "company_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "remote_post_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "social_post_content_company_id_companies_id_fk": {
+          "name": "social_post_content_company_id_companies_id_fk",
+          "tableFrom": "social_post_content",
           "tableTo": "companies",
           "columnsFrom": [
             "company_id"

@@ -996,3 +996,20 @@ export const toolAccessAuditEvents = pgTable(
     index("tool_access_audit_gateway_idx").on(table.companyId, table.gatewayId),
   ],
 );
+
+export const socialPostContent = pgTable(
+  "social_post_content",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    companyId: uuid("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
+    socialAccountId: text("social_account_id").notNull(),
+    contentHash: text("content_hash").notNull(),
+    remotePostId: text("remote_post_id"),
+    duplicateOf: text("duplicate_of"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("social_post_content_account_hash_uq").on(table.companyId, table.socialAccountId, table.contentHash),
+    index("social_post_content_remote_post_idx").on(table.companyId, table.remotePostId),
+  ],
+);

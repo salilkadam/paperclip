@@ -190,6 +190,7 @@ export {
   toolRateLimitCounters,
   toolGatewayRateLimitCounters,
   toolAccessAuditEvents,
+  socialPostContent,
 } from "./tool_access.js";
 export {
   companySkills,
