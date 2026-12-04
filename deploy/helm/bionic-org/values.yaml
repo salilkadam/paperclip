@@ -12,7 +12,7 @@ namespace: bionicorg
 # ---------------------------------------------------------------------------
 image:
   repository: docker4zerocool/bionic
-  tag: "c83898a"  # production since 2026-12-03 (PR #142: keep on-demand tool loading through updates and reconnects). Live is set with kubectl set image; keep this in step.
+  tag: "a8827786f4"  # production since 2026-12-04 (PR #146: block duplicate social post creation + auto-delete duplicate posts without approval cards). Live is set with kubectl set image; keep this in step.
   pullPolicy: Always
 
 # Image pull secret (e.g. for Docker Hub rate-limit compliance)
