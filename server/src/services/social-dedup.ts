@@ -99,24 +99,77 @@ async function lookupExistingHashes(db: Db, companyId: string, hashes: string[])
   return new Set(rows.map(row => row.contentHash));
 }
 
-function extractRemotePostId(result: unknown, entryIndex: number): string | null {
+function pickRemotePostId(rec: Record<string, unknown> | null): string | null {
+  if (!rec) return null;
+  for (const key of ["id", "postId", "post_id"]) {
+    if (typeof rec[key] === "string") return rec[key] as string;
+  }
+  const nested = record(rec.post);
+  if (nested && typeof nested.id === "string") return nested.id;
+  return null;
+}
+
+/** Pick the post id from a plain TryPost payload shape (`{id}` / `{post.id}` / `{posts: [...]}`). */
+function pickRemotePostIdFromShape(shape: unknown, entryIndex: number): string | null {
+  const rec = record(shape);
+  if (!rec) return null;
+  if (Array.isArray(rec.posts) && rec.posts.length > 0) {
+    const entry = record(rec.posts[entryIndex]) ?? record(rec.posts[0]);
+    const fromEntry = pickRemotePostId(entry);
+    if (fromEntry) return fromEntry;
+  }
+  return pickRemotePostId(rec);
+}
+
+function tryParseJson(text: string): unknown {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed === "string") {
+      // Double-encoded payloads: the text item holds a JSON string that is
+      // itself JSON. Unwrap once more before checking for a post id.
+      try {
+        return JSON.parse(parsed);
+      } catch {
+        return parsed;
+      }
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function extractRemotePostId(result: unknown, entryIndex: number): string | null {
   const r = record(result);
   if (!r) return null;
-  const pick = (value: unknown): string | null => {
-    const rec = record(value);
-    if (!rec) return null;
-    for (const key of ["id", "postId", "post_id"]) {
-      if (typeof rec[key] === "string") return rec[key] as string;
+  const direct = pickRemotePostIdFromShape(r, entryIndex);
+  if (direct) return direct;
+
+  // MCP content-wrapper results. normalizeMcpToolResult() returns
+  //   { content: "<joined text>", data: { content: [{ type: "text", text: "<json>" }], structuredContent } }
+  // so the upstream TryPost payload is only reachable after parsing the JSON
+  // strings inside `data.content[]` (or `data.structuredContent`).
+  const data = record(r.data);
+  if (data) {
+    if (Array.isArray(data.content)) {
+      for (const item of data.content) {
+        const itemRec = record(item);
+        if (!itemRec || itemRec.type !== "text" || typeof itemRec.text !== "string") continue;
+        const fromText = pickRemotePostIdFromShape(tryParseJson(itemRec.text), entryIndex);
+        if (fromText) return fromText;
+      }
     }
-    const nested = record(rec.post);
-    if (nested && typeof nested.id === "string") return nested.id;
-    return null;
-  };
-  if (Array.isArray(r.posts) && r.posts.length > 0) {
-    const entry = record(r.posts[entryIndex]) ?? record(r.posts[0]);
-    return pick(entry);
+    const fromStructured = pickRemotePostIdFromShape(data.structuredContent, entryIndex);
+    if (fromStructured) return fromStructured;
   }
-  return pick(r);
+
+  // Defense in depth: the top-level `content` string is the joined text items
+  // and may itself parse to the post payload.
+  if (typeof r.content === "string") {
+    const fromContent = pickRemotePostIdFromShape(tryParseJson(r.content), entryIndex);
+    if (fromContent) return fromContent;
+  }
+  return null;
 }
 
 export async function recordExecutedCreates(
