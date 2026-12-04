@@ -31,6 +31,7 @@ import { captureRunIdentity } from "./run-identity.js";
 import { emitConnectionInvoked } from "./connector-telemetry.js";
 import { resolveManagedGitHubIdentitySelection } from "./git-credentials.js";
 import { extractRemoteMcpPending } from "./remote-mcp-pending.js";
+import { evaluateSocialPostDedupe, isTryPostCreateTool, recordExecutedCreates } from "./social-dedup.js";
 import { logger } from "../middleware/logger.js";
 import { getAppDefinitionForApplicationKey, isConnectorFeatureEnabled } from "@paperclipai/shared";
 import { instanceSettingsService } from "./instance-settings.js";
@@ -11239,6 +11240,10 @@ export function createToolGatewayService(
         if (accessDecision.allowed && tool.providerType === "paperclip_slack_chat" && SLACK_TOOLS.some(t => t.name === tool.upstreamToolName && t.risk === "approval")) {
           accessDecision = { ...accessDecision, allowed: false, decision: "require_approval", reasonCode: "requires_approval_policy", explanation: "Slack destructive actions, channel creation and invitations require approval." };
         }
+        const socialDedupeOverride = await evaluateSocialPostDedupe(db, session.companyId, tool, effectiveParameters, accessDecision);
+        if (socialDedupeOverride) {
+          accessDecision = { ...accessDecision, ...socialDedupeOverride };
+        }
         const recorded = await policyService.recordInvocation(
           decisionInput,
           accessDecision,
@@ -11468,6 +11473,13 @@ export function createToolGatewayService(
             updatedAt: completedAt,
           })
           .where(eq(toolInvocations.id, invocationId));
+        if (isTryPostCreateTool(tool)) {
+          try {
+            await recordExecutedCreates(db, session.companyId, tool, effectiveParameters, result);
+          } catch (err) {
+            logger.warn({ err, invocationId }, "failed to record social post content for dedupe");
+          }
+        }
         if (input.approvedActionRequestId) {
           const [executedRequest] = await db
             .update(toolActionRequests)
