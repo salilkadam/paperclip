@@ -1,0 +1,9 @@
+# brev-heartbeat runs in its own namespace, outside paperclip's (bionicorg), so nothing paperclip
+# deploys, restarts or scales can touch it, and it touches nothing of paperclip's.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: brev-heartbeat
+  labels:
+    app.kubernetes.io/name: brev-heartbeat
+    app.kubernetes.io/part-of: paperclip
