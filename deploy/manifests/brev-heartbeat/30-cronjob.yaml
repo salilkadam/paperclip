@@ -1,0 +1,79 @@
+# One heartbeat cycle every 10 minutes (the Brev access token lives 15; the loop it replaces used
+# the same interval). Its own ~/.brev, seeded from the Secret, so it cannot race any other client.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: brev-heartbeat
+  namespace: brev-heartbeat
+  labels:
+    app.kubernetes.io/name: brev-heartbeat
+spec:
+  schedule: "*/10 * * * *"
+  # No `suspend` in the manifest: a re-apply would silently re-suspend it. Apply this file only after the
+  # ExternalSecret reports SecretSynced (README step 4); before that the pod cannot mount the Secret
+  # (FailedMount) and the Job fails at its deadline. To pause deliberately: README "Pausing".
+  # Two cycles at once would share the state PVC; the next tick is the retry.
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      # The script's own bounds: brev ls 90 s + brev refresh 120 s + one SSH probe 90 s = 300 s
+      # (brev start is off). 480 s = that plus image start and margin.
+      activeDeadlineSeconds: 480
+      # Short: a finished pod's writable layer holds a copy of the session until the pod is deleted.
+      ttlSecondsAfterFinished: 1800
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: brev-heartbeat
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          imagePullSecrets:
+            - name: dockerhub-pull-secret
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: heartbeat
+              # Set to the 7-char paperclip main commit the image was built from (workspace rule 2).
+              image: docker4zerocool/brev-heartbeat:REPLACE_WITH_MAIN_SHA
+              imagePullPolicy: IfNotPresent
+              env:
+                - name: BREV_HEARTBEAT_TARGETS
+                  value: "paperclip-linux"
+                # EVERY cycle: HOME is fresh in each pod, so the ssh config `brev refresh` writes does not
+                # survive to the next run, and the SSH probe would fail on 5 runs in 6 (safety review B1).
+                - name: BREV_HEARTBEAT_REFRESH_EVERY
+                  value: "1"
+                - name: BREV_HEARTBEAT_ENSURE_RUNNING
+                  value: "0"
+              resources:
+                requests: {cpu: 20m, memory: 64Mi}
+                limits: {cpu: 500m, memory: 256Mi}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: false
+                capabilities: {drop: ["ALL"]}
+              volumeMounts:
+                - name: session
+                  mountPath: /secrets/brev
+                  readOnly: true
+                - name: state
+                  mountPath: /state
+          volumes:
+            - name: session
+              secret:
+                secretName: brev-heartbeat-session
+                # 0440 + fsGroup 1000: the files are root-owned, so 0400 would leave uid 1000 unable to read them.
+                defaultMode: 0440
+            - name: state
+              persistentVolumeClaim:
+                claimName: brev-heartbeat-state

@@ -1,0 +1,12 @@
+# State across CronJob runs: status.json, last_state, cycle. Without it every run starts with no
+# last_state, so "alert only on a state change" would degrade to "alert on every failure".
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: brev-heartbeat-state
+  namespace: brev-heartbeat
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 64Mi
