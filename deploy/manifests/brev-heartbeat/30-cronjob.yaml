@@ -9,12 +9,13 @@ metadata:
     app.kubernetes.io/name: brev-heartbeat
 spec:
   schedule: "*/10 * * * *"
-  # No `suspend`: a re-apply would silently re-suspend it. Apply this file only after the ExternalSecret
-  # reports SecretSynced (README step 4); before that every run fails loudly (entrypoint rc 2).
+  # No `suspend` in the manifest: a re-apply would silently re-suspend it. Apply this file only after the
+  # ExternalSecret reports SecretSynced (README step 4); before that the pod cannot mount the Secret
+  # (FailedMount) and the Job fails at its deadline. To pause deliberately: README "Pausing".
   # Two cycles at once would share the state PVC; the next tick is the retry.
   concurrencyPolicy: Forbid
   startingDeadlineSeconds: 300
-  successfulJobsHistoryLimit: 1
+  successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 5
   jobTemplate:
     spec:

@@ -15,11 +15,11 @@ logging the whole container out mid-run. A pod with its own `~/.brev` cannot rac
 
 | File | What |
 | --- | --- |
-| `deploy/brev-heartbeat/Dockerfile` | debian slim + brev CLI v0.6.335 (sha256-pinned, agrees with the release's checksums file) + the unchanged `deploy/scripts/brev-heartbeat.sh` |
+| `deploy/brev-heartbeat/Dockerfile` | debian slim + brev CLI v0.6.335 and cloudflared 2024.10.0 (both sha256-pinned against their publishers' checksums; cloudflared baked so `brev refresh` never downloads it) + `deploy/scripts/brev-heartbeat.sh` |
 | `deploy/brev-heartbeat/entrypoint.sh` | seeds a private `~/.brev` from the Secret, runs one cycle, **exits non-zero unless the state is `ok`** (the script itself exits 0 when only the SSH probe fails) |
 | `00-namespace.yaml` | namespace `brev-heartbeat`, separate from paperclip's `bionicorg` |
 | `10-externalsecrets.yaml` | the session from Vault `secret/t6-apps/brev-heartbeat/session`; the Docker Hub pull secret from `secret/shared/dockerhub` |
-| `20-pvc.yaml` | state across runs (`status.json`, `last_state`, `cycle`) so alerts fire on state CHANGES and `brev refresh` comes round every 6 cycles |
+| `20-pvc.yaml` | state across runs (`status.json`, `last_state`, `cycle`) so alerts fire on state CHANGES |
 | `30-cronjob.yaml` | `*/10`, `concurrencyPolicy: Forbid`, `backoffLimit: 0`, deadline 480 s (the script's own bounds sum to 300 s), `brev refresh` every cycle (HOME is per-pod) |
 
 ## Procedure
@@ -35,13 +35,21 @@ logging the whole container out mid-run. A pod with its own `~/.brev` cannot rac
 5. **Retire the devcontainer loop**: `brev-heartbeat.sh stop` and `brev-heartbeat.sh uninstall-hook` (the hook respawns it in every
    new shell, so stopping the process alone is not durable).
 6. **Verify, by evidence rather than by the job's own health:**
-   - **two consecutive** Jobs complete with `brev-heartbeat: cycle rc=0 state=ok` (one green run can be luck);
-   - **the job keeps the session alive**: 24 h after step 5, with no heartbeat loop in the devcontainer, a plain `brev ls` there still
-     succeeds (if it fails, the server-side session is not shared as the open facts below assume);
+   - **two consecutive** Jobs complete with `brev-heartbeat: cycle rc=0 state=ok` (one green run can be luck), watched live with
+     `kubectl -n brev-heartbeat get jobs -w` (the history keeps the last 3);
+   - **whether the job keeps the devcontainer's session alive is NOT YET PROVEN.** The only expiry datum is an idle session that had
+     expired within ~48 h (2026-10-15→17), and any brev call in the devcontainer renews the session itself. A real test needs a
+     window longer than the expiry (≥ 72 h) with ZERO brev calls in the devcontainer, then one `brev ls` there. Until that is run,
+     the devcontainer's own brev use is what keeps it alive;
    - **the race is gone for this cause**: a full-length srenix run (`start-run`, about an hour) ends with the devcontainer's
      `credentials.json` non-empty while no heartbeat loop runs there. NOTE (safety review dissent): brev writes the file by an
      unlocked truncate-then-write, so ANY brev call killed mid-write (start-run's own `timeout`s, ENOSPC) can still empty it;
      this change removes the heartbeat as a concurrent writer, not that class. That is tracked on the srenix side.
+
+## Pausing
+
+`kubectl -n brev-heartbeat patch cronjob brev-heartbeat -p '{"spec":{"suspend":true}}'` (and `false` to resume). A re-apply of
+`30-cronjob.yaml` does not undo it, because the manifest does not set the field.
 
 ## Alerting
 
