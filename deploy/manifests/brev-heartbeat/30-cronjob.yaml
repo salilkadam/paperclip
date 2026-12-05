@@ -43,8 +43,9 @@ spec:
               type: RuntimeDefault
           containers:
             - name: heartbeat
-              # Set to the 7-char paperclip main commit the image was built from (workspace rule 2).
-              image: docker4zerocool/brev-heartbeat:REPLACE_WITH_MAIN_SHA
+              # Built from a clean paperclip main at 1c45064 (#149) and pushed 2026-12-05 (workspace rule 2);
+              # the digest pins exactly that push.
+              image: docker4zerocool/brev-heartbeat:1c45064@sha256:8692ad72d48035d45adf4e78102a25e1edd6de045334354466711d72dd5d8583
               imagePullPolicy: IfNotPresent
               env:
                 - name: BREV_HEARTBEAT_TARGETS
