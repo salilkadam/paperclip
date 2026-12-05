@@ -20,28 +20,34 @@ logging the whole container out mid-run. A pod with its own `~/.brev` cannot rac
 | `00-namespace.yaml` | namespace `brev-heartbeat`, separate from paperclip's `bionicorg` |
 | `10-externalsecrets.yaml` | the session from Vault `secret/t6-apps/brev-heartbeat/session`; the Docker Hub pull secret from `secret/shared/dockerhub` |
 | `20-pvc.yaml` | state across runs (`status.json`, `last_state`, `cycle`) so alerts fire on state CHANGES and `brev refresh` comes round every 6 cycles |
-| `30-cronjob.yaml` | `*/10`, `concurrencyPolicy: Forbid`, `backoffLimit: 0`, deadline 480 s (the script's own bounds sum to 300 s), applied `suspend: true` |
+| `30-cronjob.yaml` | `*/10`, `concurrencyPolicy: Forbid`, `backoffLimit: 0`, deadline 480 s (the script's own bounds sum to 300 s), `brev refresh` every cycle (HOME is per-pod) |
 
 ## Procedure
 
-1. **Log in once** in a shell: `brev login` (produces `~/.brev/credentials.json`).
+1. **Log in once** in the devcontainer: `brev login` (produces `~/.brev/credentials.json`).
 2. **Write the session to Vault from the files**, never through a shell variable or the transcript:
    `vault kv put secret/t6-apps/brev-heartbeat/session credentials_json=@$HOME/.brev/credentials.json active_org_json=@$HOME/.brev/active_org.json`
-   (add `brev_pem=@$HOME/.brev/brev.pem` only if step 6 shows `brev refresh` *generates* the key, so that
-   the pod does not mint a second one).
 3. **Build from a clean `main`**, tag with its 7-char SHA (workspace rule 2):
    `docker build -f deploy/brev-heartbeat/Dockerfile -t docker4zerocool/brev-heartbeat:<sha> . && docker push …`,
    and set that tag in `30-cronjob.yaml` through a PR.
-4. **Apply** `kubectl apply -f deploy/manifests/brev-heartbeat/`. Check that `kubectl -n brev-heartbeat get externalsecret` shows
-   `SecretSynced` for both, then `kubectl -n brev-heartbeat patch cronjob brev-heartbeat -p '{"spec":{"suspend":false}}'`.
+4. **Apply in two steps**: `00-namespace.yaml`, `10-externalsecrets.yaml`, `20-pvc.yaml`; wait until
+   `kubectl -n brev-heartbeat get externalsecret` shows `SecretSynced` for both; THEN `30-cronjob.yaml`.
 5. **Retire the devcontainer loop**: `brev-heartbeat.sh stop` and `brev-heartbeat.sh uninstall-hook` (the hook respawns it in every
    new shell, so stopping the process alone is not durable).
 6. **Verify, by evidence rather than by the job's own health:**
-   - a Job completes `state=ok` (logs: `brev-heartbeat: cycle rc=0 state=ok`);
-   - `~/.brev/brev.pem` in the devcontainer is byte-identical before and after a pod's `brev refresh` (if it is not, the pod
-     regenerated the key: add `brev_pem` to Vault as in step 2);
-   - **the problem is gone only when** a full-length srenix run (`start-run`, about an hour) ends with the devcontainer's
-     `credentials.json` still non-empty, while no heartbeat loop runs in the container.
+   - **two consecutive** Jobs complete with `brev-heartbeat: cycle rc=0 state=ok` (one green run can be luck);
+   - **the job keeps the session alive**: 24 h after step 5, with no heartbeat loop in the devcontainer, a plain `brev ls` there still
+     succeeds (if it fails, the server-side session is not shared as the open facts below assume);
+   - **the race is gone for this cause**: a full-length srenix run (`start-run`, about an hour) ends with the devcontainer's
+     `credentials.json` non-empty while no heartbeat loop runs there. NOTE (safety review dissent): brev writes the file by an
+     unlocked truncate-then-write, so ANY brev call killed mid-write (start-run's own `timeout`s, ENOSPC) can still empty it;
+     this change removes the heartbeat as a concurrent writer, not that class. That is tracked on the srenix side.
+
+## Alerting
+
+No Slack webhook is wired (the loop it replaces had none set either). The signal is a **failed Job** in `brev-heartbeat`
+(the entrypoint fails on any state but `ok`); the state history is in `/state/heartbeat.log` on the PVC. Adding
+`BREV_HEARTBEAT_SLACK_WEBHOOK` from Vault is a one-env change if alerts are wanted.
 
 ## Open facts (to verify, not assume)
 

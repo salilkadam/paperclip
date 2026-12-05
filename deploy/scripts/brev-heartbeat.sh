@@ -144,7 +144,9 @@ run_once() {
   fi
 
   # 2. Periodic SSH-config refresh.
-  if [ "$REFRESH_EVERY" -gt 0 ] && [ $((cycle % REFRESH_EVERY)) -eq 1 ]; then
+  # Compared with 1 % N, not 1: with N=1 (every cycle, as the CronJob needs because its HOME is per-pod)
+  # `cycle % 1 -eq 1` is never true and refresh would never run. For N>1, 1 % N is 1: unchanged.
+  if [ "$REFRESH_EVERY" -gt 0 ] && [ $((cycle % REFRESH_EVERY)) -eq $((1 % REFRESH_EVERY)) ]; then
     if timeout 120 "$BREV_BIN" refresh --no-check-latest </dev/null >/dev/null 2>&1; then
       log "ok   brev refresh (ssh config)"
     else

@@ -9,13 +9,12 @@ metadata:
     app.kubernetes.io/name: brev-heartbeat
 spec:
   schedule: "*/10 * * * *"
-  # Applied suspended. Unsuspend only after Vault secret/t6-apps/brev-heartbeat/session exists and the
-  # ExternalSecret reports SecretSynced (README, step 4); until then every run would fail on purpose.
-  suspend: true
+  # No `suspend`: a re-apply would silently re-suspend it. Apply this file only after the ExternalSecret
+  # reports SecretSynced (README step 4); before that every run fails loudly (entrypoint rc 2).
   # Two cycles at once would share the state PVC; the next tick is the retry.
   concurrencyPolicy: Forbid
   startingDeadlineSeconds: 300
-  successfulJobsHistoryLimit: 3
+  successfulJobsHistoryLimit: 1
   failedJobsHistoryLimit: 5
   jobTemplate:
     spec:
@@ -23,7 +22,8 @@ spec:
       # The script's own bounds: brev ls 90 s + brev refresh 120 s + one SSH probe 90 s = 300 s
       # (brev start is off). 480 s = that plus image start and margin.
       activeDeadlineSeconds: 480
-      ttlSecondsAfterFinished: 86400
+      # Short: a finished pod's writable layer holds a copy of the session until the pod is deleted.
+      ttlSecondsAfterFinished: 1800
       template:
         metadata:
           labels:
@@ -38,6 +38,8 @@ spec:
             runAsUser: 1000
             runAsGroup: 1000
             fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
           containers:
             - name: heartbeat
               # Set to the 7-char paperclip main commit the image was built from (workspace rule 2).
@@ -46,8 +48,10 @@ spec:
               env:
                 - name: BREV_HEARTBEAT_TARGETS
                   value: "paperclip-linux"
+                # EVERY cycle: HOME is fresh in each pod, so the ssh config `brev refresh` writes does not
+                # survive to the next run, and the SSH probe would fail on 5 runs in 6 (safety review B1).
                 - name: BREV_HEARTBEAT_REFRESH_EVERY
-                  value: "6"
+                  value: "1"
                 - name: BREV_HEARTBEAT_ENSURE_RUNNING
                   value: "0"
               resources:
