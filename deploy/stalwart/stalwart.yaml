@@ -1,0 +1,168 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mail
+  labels:
+    app.kubernetes.io/part-of: agentmail
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: stalwart-data
+  namespace: mail
+  labels:
+    app.kubernetes.io/name: stalwart
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ceph-rbd-fast
+  resources:
+    requests:
+      storage: 8Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stalwart
+  namespace: mail
+  labels:
+    app.kubernetes.io/name: stalwart
+    app.kubernetes.io/component: mail-server
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: stalwart
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: stalwart
+        app.kubernetes.io/component: mail-server
+    spec:
+      # Stalwart's RocksDB backend requires a single writer; Recreate + RWO PVC.
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+      containers:
+        - name: stalwart
+          image: stalwartlabs/stalwart:v1.3.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: imaps
+              containerPort: 993
+              protocol: TCP
+            - name: submission
+              containerPort: 465
+              protocol: TCP
+            - name: http
+              containerPort: 443
+              protocol: TCP
+            - name: manage
+              containerPort: 8080
+              protocol: TCP
+          env:
+            # Console logging so `kubectl logs` works in-cluster.
+            - name: RUST_LOG
+              value: "info,stalwart_http=info"
+            # Recovery administrator used only for first-boot provisioning of the
+            # permanent admin + mail accounts via the JMAP API. Removed after setup.
+            - name: STALWART_RECOVERY_ADMIN
+              value: "admin:AgentMailRecovery2024!"
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/stalwart
+            - name: config
+              mountPath: /etc/stalwart
+              readOnly: true
+            - name: tls
+              mountPath: /etc/stalwart/tls
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /healthz/live
+              port: 8080
+              scheme: HTTP
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 12
+          livenessProbe:
+            httpGet:
+              path: /healthz/live
+              port: 8080
+              scheme: HTTP
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            failureThreshold: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: stalwart-data
+        - name: config
+          configMap:
+            name: stalwart-config
+            items:
+              - key: config.json
+                path: config.json
+        - name: tls
+          secret:
+            secretName: stalwart-tls
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: stalwart-tls
+  namespace: mail
+  labels:
+    app.kubernetes.io/name: stalwart
+type: kubernetes.io/tls
+data:
+  tls.crt: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUQ4RENDQXRpZ0F3SUJBZ0lVZFd2TFlkcE1PNDkxeWN0TDFXeko0eVQ1dTNnd0RRWUpLb1pJaHZjTkFRRUwKQlFBd1NERWNNQm9HQTFVRUNnd1RVR0Z3WlhKamJHbHdJRUZuWlc1MFRXRnBiREVvTUNZR0ExVUVBd3dmVUdGdwpaWEpqYkdsd0lFRm5aVzUwVFdGcGJDQkpiblJsY201aGJDQkRRVEFlRncweU5qRXlNVFV4TlRFNU1UaGFGdzB5Ck9UQXpNVGt4TlRFNU1UaGFNRDR4SERBYUJnTlZCQW9NRTFCaGNHVnlZMnhwY0NCQloyVnVkRTFoYVd3eEhqQWMKQmdOVkJBTU1GV0ZuWlc1MGJXRnBiQzVpWVdsemIyeHVMbU52YlRDQ0FTSXdEUVlKS29aSWh2Y05BUUVCQlFBRApnZ0VQQURDQ0FRb0NnZ0VCQUtKdnNWQ0p4M1lRaUQ4NTBkRUI1NExKK2pNWndEdVNUd2p0ODRER2I0ZEtTaUhwCkFqcnpJL1YwMElESmFidldyR0FPRUhvLzBVYm0rdXUrdzREeGZzeXkzNTk4eUpzbCttaGtYMUFITUMxNGtYaHYKRGlORWN5K01WTzFPajdZNEVpaVNDZWMvNENtcm5IU3VNQzI1YmJGNVNOVzZMRFBMYjMwOXlRQ1cxbm85QU0reApmQ2ZoN3lyMkdGcyttWWNRQlg1WXVVY29ETVBaSmxKZlZUSExPRG5FbnR2SGlkd1Zack9xbVZPZzU4dzhTRElpCjNjRWFVRUxLY0p6dUtlb0ZhUndIS1JiSzVBNWxFMUM2cGE4VWF5Sm9FcGpKU0MvaUtNb0JUR0xxWkFCVFhLMVQKMVpEZm1sY25hUmxDTFkwaFNkS0lzTnp0MjNnaEllaUZsd2lvc3ZzQ0F3RUFBYU9CMnpDQjJEQUpCZ05WSFJNRQpBakFBTUFzR0ExVWREd1FFQXdJRm9EQVRCZ05WSFNVRUREQUtCZ2dyQmdFRkJRY0RBVEJwQmdOVkhSRUVZakJnCmdoVmhaMlZ1ZEcxaGFXd3VZbUZwYzI5c2JpNWpiMjJDS0dGblpXNTBiV0ZwYkMxbmR5NWlhVzl1YVdOdmNtY3UKYzNaakxtTnNkWE4wWlhJdWJHOWpZV3lDREdGblpXNTBiV0ZwYkMxbmQ0SUpiRzlqWVd4b2IzTjBod1IvQUFBQgpNQjBHQTFVZERnUVdCQlRoQjNZcWExeTd1aTc5RmFaenFJMEwrQ2Y5aHpBZkJnTlZIU01FR0RBV2dCUXVyLzRCCkFHeDNRb2FpVTRybGx2QkxoUlE5THpBTkJna3Foa2lHOXcwQkFRc0ZBQU9DQVFFQW1mYUttWXBMSVZCVUhYYUgKTys5WWVyZzkvc2FCQkZSVExzcWQ1bjNQOXIyUk0yTFVxL3V0RlJneXFSTEJGV1N1bURKN2N1TEFQa0VmNlJBcwo5Y2pCWkIza0NlYmNhVWJnVTVIMU5TczFtbHVWdHFZZXlTN0JMcFhqWmZjYjZCbzNyZTlUYXd5SjJ1YW81MWlPCmEzbmZBai9tMy8vRWdvajJpL0lyV2U3TmZvNXQ4dzNSeVBySzROTTFxT3pkYVk2RXBtZjZTSFJTNXBMenVFU28KeWJtSk5CeDY3SjNaQ05EQ09tS0xFMHBwY1VLOVFFd2tOTnpCYkxkcCsxaW8vamJWeU1KdmdQTUw1MERnK2pHawpTTi9nZWVXeDFlRSs4bkNWMkQ2OFp4cElhQ0J3eWl0am92Q2szTnljWDV4MUZVMUE1V2Q2czc5UTV1WTF6Y0dWCkRrUHA5UT09Ci0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K
+  tls.key: LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCk1JSUV2UUlCQURBTkJna3Foa2lHOXcwQkFRRUZBQVNDQktjd2dnU2pBZ0VBQW9JQkFRQzZ6N1ZJaGNkMkNJZwovT1hSWGtlK2p3bjJ6RGFueGpyT3Z6Q3BuemlxcGtvZVJIUHl2MVhUK0EyMm16c2FwaUhobUQvTFYxeVhPdgphQkQ3MzhzeTMrL25DcWpuNm1SUGlmd3d3R3BlSFI0K2puQnJqcUQvRldsejZybis4RDgxeDdMTTMvL2h5S3B2Cmw2WlI5VXd3Y0hzUjRIL2pyQWFiK283amIvRG4yei9qTGYvbHlxSjI5NmtIYTNIM3h6T3ZqNGFKcXByK2htRAovd3U3S3l2UDh2N3l2UDh2N3l2UDh2N3l2UDh2N3l2UDh2N3l2UDh2N3l2UDh2N3l2UDh2N3l2UDh2N3l2UAo4djM4K3o4K3o4K3o4K3o4K3o4K3o4K3o4K3o4K3o4K3o4K3o4K3o4K3o4K3o4K3o4K3o4K3o4K3o4K3o4K3oKCj0KLS0tLS1FTkQgUFJJVkFURSBLRVktLS0tLQo=
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: stalwart-config
+  namespace: mail
+  labels:
+    app.kubernetes.io/name: stalwart
+data:
+  config.json: |
+    {"@type":"RocksDb","path":"/var/lib/stalwart/"}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: stalwart
+  namespace: mail
+  labels:
+    app.kubernetes.io/name: stalwart
+spec:
+  selector:
+    app.kubernetes.io/name: stalwart
+  ports:
+    - name: imaps
+      port: 993
+      targetPort: 993
+      protocol: TCP
+    - name: submission
+      port: 465
+      targetPort: 465
+      protocol: TCP
+    - name: http
+      port: 443
+      targetPort: 443
+      protocol: TCP
+    - name: manage
+      port: 8080
+      targetPort: 8080
+      protocol: TCP

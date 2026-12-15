@@ -1,0 +1,6 @@
+# Stalwart certificates
+certs/*.key
+certs/*.crt
+certs/*.csr
+certs/*.srl
+certs/*.ext
