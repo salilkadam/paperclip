@@ -159,3 +159,32 @@ If SimpleRelay configuration doesn't work:
 3. **Test outbound mail** through Stalwart → SimpleRelay
 4. **Update plugin config** (optional) to use Stalwart for outbound
 5. **Monitor and verify** mail flow end-to-end
+## Quick Test
+
+Verify SimpleRelay is reachable:
+
+```bash
+kubectl -n bionicorg exec <app-pod> -- node -e "
+const net = require('net');
+const s = net.createConnection({host: '192.168.0.221', port: 2525}, () => {
+  s.write('EHLO test\r\n');
+});
+s.on('data', d => {
+  console.log(d.toString());
+  if (d.toString().includes('250')) {
+    console.log('✓ SimpleRelay ready');
+    s.end();
+  }
+});
+"
+```
+
+Expected output:
+```
+220 simple.baisoln.com ESMTP
+250-simple.baisoln.com
+250-PIPELINING
+250-SIZE 52428800
+...
+✓ SimpleRelay ready
+```
