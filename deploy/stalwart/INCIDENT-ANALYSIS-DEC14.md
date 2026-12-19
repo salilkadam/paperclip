@@ -238,3 +238,37 @@ c. **External backup** (Google Workspace or other provider)
 **Incident Report Date:** December 19, 2026  
 **Prepared By:** Zed AI Coding Agent  
 **Status:** ✅ Resolved
+## Appendix: Quick Reference
+
+### Check Mail Server Health
+
+```bash
+# Check Stalwart pod status
+kubectl -n mail get pods
+
+# Check poll-inbox jobs
+kubectl -n bionicorg logs deployment/bionic-org --tail=100 | grep poll-inbox
+
+# Test IMAP connection
+kubectl -n bionicorg exec <app-pod> -- node -e "..."
+```
+
+### Restart Mail Services
+
+```bash
+# Restart Stalwart
+kubectl -n mail rollout restart deployment/stalwart
+
+# Restart agentmail-gw
+kubectl -n bionicorg rollout restart deployment/agentmail-gw
+
+# Restart app (if needed)
+kubectl -n bionicorg rollout restart deployment/bionic-org
+```
+
+### Contact Information
+
+- **Mail Infrastructure:** See `deploy/stalwart/README.md`
+- **SimpleRelay:** `kubectl -n simplerelay get deployments`
+- **Stalwart Logs:** `kubectl -n mail logs deployment/stalwart`
+- **App Logs:** `kubectl -n bionicorg logs deployment/bionic-org`
